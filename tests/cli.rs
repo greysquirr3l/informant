@@ -229,12 +229,26 @@ fn bad_mode_exits_2() -> R {
 }
 
 #[test]
-fn agent_is_not_wired_yet_and_exits_3() -> R {
+fn agent_reports_a_socket_failure_without_panicking() -> R {
+    let tmp = tempfile::tempdir()?;
+    let missing = tmp.path().join("missing").join("osui.sock");
+    let runtime = tmp.path().join("runtime");
+    std::fs::create_dir(&runtime)?;
     let out = informant()?
-        .args(["agent", "--socket", "/x.sock"])
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("XDG_CONFIG_HOME", tmp.path().join("config"))
+        .env("XDG_DATA_HOME", tmp.path().join("data"))
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .arg("--socket")
+        .arg(&missing)
+        .arg("agent")
         .output()?;
-    assert_eq!(out.status.code(), Some(3));
-    assert!(String::from_utf8(out.stderr)?.contains("not wired up"));
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr)?;
+    assert_eq!(err.trim().lines().count(), 1, "{err}");
+    assert!(err.contains("daemon socket"), "{err}");
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(!missing.exists());
     Ok(())
 }
 

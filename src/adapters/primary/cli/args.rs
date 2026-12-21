@@ -19,7 +19,8 @@ const MAX_PAUSE_MINUTES: u32 = 1440;
     about
 )]
 pub struct Cli {
-    /// Agent socket to talk to (default: `$XDG_RUNTIME_DIR/informant/agent.sock`).
+    /// Socket to talk to (default: `$XDG_RUNTIME_DIR/informant/agent.sock`; for
+    /// `agent`, the daemon-facing socket, default `/tmp/osui.sock`).
     #[arg(long, global = true, value_name = "PATH")]
     pub socket: Option<PathBuf>,
     /// What to do.
@@ -31,6 +32,9 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run the daemon-facing agent (the systemd user service).
+    ///
+    /// `--socket PATH` overrides the daemon-facing socket (`/tmp/osui.sock` by
+    /// default); the window IPC socket stays under `$XDG_RUNTIME_DIR`.
     Agent,
     /// Open the monitor window.
     Monitor(MonitorArgs),

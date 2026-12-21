@@ -57,7 +57,9 @@ systemctl --user enable --now informant.socket informant.service
 `informant.socket` holds `/tmp/osui.sock` with mode 0600 and passes the listener
 to the agent as fd 3. If the agent restarts, the socket stays up and the
 daemon's reconnects queue instead of failing. When run by hand, `informant
-agent` binds `/tmp/osui.sock` itself with mode 0600.
+agent` binds `/tmp/osui.sock` itself with mode 0600; pass `--socket PATH` to
+the `agent` subcommand to bind the daemon-facing socket somewhere else (the
+window IPC socket stays at `$XDG_RUNTIME_DIR/informant/agent.sock`).
 
 ## Verify
 
@@ -67,7 +69,6 @@ ls -l /tmp/osui.sock                 # srw-------, owned by the user
 ss -xl | grep osui.sock              # listener is present while the agent runs
 journalctl --user -u informant.service -f
 informant status                     # talks to the agent over its local IPC socket
-informant monitor
 ```
 
 Restart resilience: `systemctl --user restart informant.service` must leave
@@ -114,8 +115,8 @@ never edit `/etc`, never restart opensnitchd and never run anything as root.
    Apply with `systemctl --user daemon-reload` and restart
    `informant.socket` / `informant.service`. The socket-activated agent follows
    the inherited descriptor, whatever path the unit names. A hand-run
-   `informant agent` still defaults to `/tmp/osui.sock` unless code or
-   configuration points it at the new path.
+   `informant agent` still defaults to `/tmp/osui.sock`; pass
+   `--socket /run/user/<uid>/informant.sock` to point it at the new path.
 
 2. As root, edit `/etc/opensnitchd/default-config.json` and change only
    `Server.Address`:

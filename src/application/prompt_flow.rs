@@ -71,6 +71,17 @@ pub struct FlowConfig {
     pub utc_offset_secs: i32,
 }
 
+/// One open prompt as listed to windows and the tray.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPrompt {
+    /// Prompt id.
+    pub id: PromptId,
+    /// Rendered view text.
+    pub view: PromptView,
+    /// Seconds since the prompt was first opened.
+    pub age_secs: u64,
+}
+
 /// What [`PromptFlow::on_action`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionOutcome {
@@ -102,6 +113,9 @@ struct Slot {
 struct State {
     queue: PromptQueue,
     slots: Vec<Slot>,
+    /// Applied on timeout, on queue overflow and when a waiter's sender is
+    /// lost. Updated when `Subscribe` announces the daemon's `DefaultAction`.
+    default_decision: Decision,
 }
 
 /// What `ask` must do after the lock is released.
@@ -144,6 +158,7 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
             state: Mutex::new(State {
                 queue: PromptQueue::new(limits),
                 slots: Vec::new(),
+                default_decision: config.default_decision,
             }),
         }
     }
@@ -156,6 +171,67 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
     #[must_use]
     pub fn pending_count(&self) -> usize {
         self.lock().queue.pending_count()
+    }
+
+    /// Replace the decision applied on timeout, on queue overflow and when a
+    /// waiter's sender is lost. The daemon's `DefaultAction` only arrives
+    /// with `Subscribe`, after the flow exists, so this can change at runtime.
+    pub fn set_default_decision(&self, decision: Decision) {
+        self.lock().default_decision = decision;
+    }
+
+    /// Open prompts, oldest first, with the view text the domain built and
+    /// how long each has been open.
+    #[must_use]
+    pub fn open_prompts(&self) -> Vec<OpenPrompt> {
+        let now = self.clock.now_nanos();
+        let offset = self.config.utc_offset_secs;
+        let st = self.lock();
+        st.queue
+            .open()
+            .filter_map(|prompt| {
+                let view = st.queue.view(prompt.id, now, offset)?;
+                let age_nanos = now.saturating_sub(prompt.first_seen_nanos).max(0);
+                let age_secs = u64::try_from(age_nanos / 1_000_000_000).unwrap_or(u64::MAX);
+                Some(OpenPrompt {
+                    id: prompt.id,
+                    view,
+                    age_secs,
+                })
+            })
+            .collect()
+    }
+
+    /// Answer `id` with `decision` from a window or a direct command.
+    /// Idempotent: an already resolved prompt keeps its first answer and its
+    /// waiters are not woken again. Closes the shown notification only when
+    /// the answer was applied.
+    pub async fn answer(&self, id: PromptId, decision: Decision) -> AnswerOutcome {
+        let now = self.clock.now_nanos();
+        let (outcome, waiters, shown) = {
+            let mut st = self.lock();
+            let outcome = st.queue.answer(id, decision, AnsweredBy::User, now);
+            let mut waiters = Vec::new();
+            let mut shown = None;
+            if matches!(outcome, AnswerOutcome::Applied)
+                && let Some(pos) = st.slots.iter().position(|s| s.prompt == id)
+            {
+                let slot = st.slots.swap_remove(pos);
+                if let NotifState::Visible(notification) = slot.shown {
+                    shown = Some(notification);
+                }
+                waiters = slot.waiters;
+            }
+            drop(st);
+            (outcome, waiters, shown)
+        };
+        for waiter in waiters {
+            let _ = waiter.send(decision);
+        }
+        if let Some(notification) = shown {
+            let _ = self.notifier.close(notification).await;
+        }
+        outcome
     }
 
     /// Number of live slots (open prompts with a registered waiter list).
@@ -174,8 +250,8 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
     fn plan(&self, conn: Connection) -> Plan {
         let now = self.clock.now_nanos();
         let offset = self.config.utc_offset_secs;
-        let default = self.config.default_decision;
         let mut st = self.lock();
+        let default = st.default_decision;
         let (id, new_prompt) = match st.queue.submit(conn, now) {
             Submit::Rejected => return Plan::Immediate(default),
             Submit::NewPrompt(id) => {
@@ -288,7 +364,7 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
             let applied = match st.queue.answer(prompt, decision, AnsweredBy::User, now) {
                 AnswerOutcome::Applied => decision,
                 AnswerOutcome::AlreadyAnswered(existing) => existing,
-                AnswerOutcome::NotFound => self.config.default_decision,
+                AnswerOutcome::NotFound => st.default_decision,
             };
             let slot = st.slots.swap_remove(pos);
             drop(st);
@@ -305,9 +381,9 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
     /// Call this about once a second; it is idempotent.
     pub async fn on_tick(&self) {
         let now = self.clock.now_nanos();
-        let default = self.config.default_decision;
-        let (waiters, to_close) = {
+        let (waiters, to_close, default) = {
             let mut st = self.lock();
+            let default = st.default_decision;
             let expired = st.queue.tick(now, default);
             let mut waiters = Vec::new();
             let mut to_close = Vec::new();
@@ -321,7 +397,7 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
                 }
             }
             drop(st);
-            (waiters, to_close)
+            (waiters, to_close, default)
         };
         for w in waiters {
             let _ = w.send(default);
@@ -345,7 +421,6 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
 
 impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptGateway for PromptFlow<N, W, K> {
     async fn ask(&self, conn: Connection) -> Decision {
-        let default = self.config.default_decision;
         match self.plan(conn) {
             Plan::Immediate(d) => d,
             Plan::Wait {
@@ -359,7 +434,7 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptGateway for PromptFlow<
                 if show {
                     self.present(prompt, &view, replaces, new_prompt).await;
                 }
-                rx.await.unwrap_or(default)
+                rx.await.unwrap_or_else(|_| self.lock().default_decision)
             }
         }
     }

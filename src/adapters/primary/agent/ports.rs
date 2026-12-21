@@ -1,0 +1,427 @@
+//! Production implementations of every narrow application port the agent's
+//! gRPC server, IPC server and tray call.
+
+use std::future::Future;
+use std::num::NonZeroU32;
+
+use tracing::warn;
+
+use crate::application::ask_rule::Clock;
+use crate::application::blocklist_manage::NewBlocklist;
+use crate::application::daemon_link::{ConfigAction, DaemonLink, LinkError};
+use crate::application::ingest_stats::{StatsSink, StatsSnapshot};
+use crate::application::ipc::{BlocklistsDto, CountsDto, PendingDto, RuleDto, SnapshotDto};
+use crate::application::ipc_commands::{
+    BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, ModeCommands, ProfileCommands,
+    PromptCommands, PromptViewSource, RuleCommands, RuleListSource, SnapshotSource,
+};
+use crate::application::prompt_notify::Notifier;
+use crate::application::record_alert::{AlertLevel, AlertRecord, AlertSink};
+use crate::application::record_event::NewEvent;
+use crate::application::sync_config::{ConfigSink, DaemonSnapshot};
+use crate::application::tray_menu::{ActionId, TrayCommands};
+use crate::domain::blocklist::SubscriptionName;
+use crate::domain::profile::ProfileName;
+use crate::domain::prompt::{AnswerOutcome, Decision, Mode, PromptId, PromptView};
+use crate::domain::rule::{Rule, RuleScope, build_rule};
+use crate::domain::value::{RuleDuration, RuleName, Verdict};
+
+use super::core::{AgentCore, AgentLauncher};
+use super::state::{connection_from_row, event_dto, lock};
+
+/// Most alerts kept for diagnostics; the oldest leaves on overflow.
+const ALERTS_CAP: usize = 32;
+
+fn ensure_online(
+    link: &crate::adapters::secondary::daemon_link::DaemonLinkAdapter,
+) -> Result<(), CommandError> {
+    if link.is_online() {
+        Ok(())
+    } else {
+        Err(CommandError::Unavailable("daemon offline".into()))
+    }
+}
+
+fn link_error(error: &LinkError) -> CommandError {
+    match error {
+        LinkError::Offline | LinkError::Closed => CommandError::Unavailable(error.to_string()),
+        LinkError::Timeout | LinkError::Rejected(_) | LinkError::Busy => {
+            CommandError::Failed(error.to_string())
+        }
+    }
+}
+
+/// The daemon's `DefaultAction` from the config JSON it sent with `Subscribe`.
+/// An absent, unparseable or unknown value means deny, matching the daemon's
+/// own treatment of an empty action.
+pub(crate) fn default_verdict(config_json: &str) -> Verdict {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(config_json) else {
+        return Verdict::Deny;
+    };
+    value
+        .get("DefaultAction")
+        .or_else(|| value.get("defaultAction"))
+        .and_then(serde_json::Value::as_str)
+        .and_then(|text| text.parse::<Verdict>().ok())
+        .unwrap_or(Verdict::Deny)
+}
+
+impl<N, W> AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn refresh_tray(&self) {
+        let _ = self.inner.tray_refresh.try_send(());
+    }
+
+    async fn allow_denied(&self, id: u64, duration: RuleDuration) {
+        let Some(connection) = self.inner.recent.connection(id) else {
+            return;
+        };
+        let now = self.inner.clock.now_secs();
+        let rule = match build_rule(
+            &connection,
+            RuleScope::ProcessAndHost,
+            Verdict::Allow,
+            duration,
+            now,
+        ) {
+            Ok(rule) => rule,
+            Err(error) => {
+                warn!(%error, "could not build a rule for the denied connection");
+                return;
+            }
+        };
+        if let Err(error) = self.save(rule).await {
+            warn!(%error, "could not allow the denied connection");
+        }
+    }
+}
+
+impl<N, W> PromptCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn answer(&self, id: PromptId, decision: Decision) -> Result<(), CommandError> {
+        match self.inner.flow.answer(id, decision).await {
+            AnswerOutcome::Applied | AnswerOutcome::AlreadyAnswered(_) => Ok(()),
+            AnswerOutcome::NotFound => Err(CommandError::NotFound(format!("prompt {}", id.0))),
+        }
+    }
+}
+
+impl<N, W> ModeCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn set_mode(&self, mode: Mode) -> Result<(), CommandError> {
+        let result = self.inner.mode.set_mode(mode).await;
+        self.refresh_tray();
+        result
+    }
+
+    async fn pause_filtering(&self, minutes: NonZeroU32) -> Result<(), CommandError> {
+        let result = self.inner.mode.pause_filtering(minutes).await;
+        self.refresh_tray();
+        result
+    }
+}
+
+impl<N, W> RuleCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn toggle(&self, name: RuleName, enabled: bool) -> Result<(), CommandError> {
+        let _guard = self.inner.rules_lock.lock().await;
+        ensure_online(&self.inner.link)?;
+        let current = {
+            let rules = lock(&self.inner.rules);
+            rules.iter().find(|rule| rule.name == name).cloned()
+        };
+        let Some(mut rule) = current else {
+            return Err(CommandError::NotFound(format!("rule {}", name.as_str())));
+        };
+        if rule.enabled == enabled {
+            return Ok(());
+        }
+        let action = if enabled {
+            ConfigAction::EnableRule(rule.clone())
+        } else {
+            ConfigAction::DisableRule(rule.clone())
+        };
+        self.inner
+            .link
+            .send(action)
+            .await
+            .map_err(|error| link_error(&error))?;
+        rule.enabled = enabled;
+        let mut rules = lock(&self.inner.rules);
+        if let Some(slot) = rules.iter_mut().find(|cached| cached.name == name) {
+            *slot = rule;
+        }
+        drop(rules);
+        Ok(())
+    }
+
+    async fn save(&self, rule: Rule) -> Result<(), CommandError> {
+        let _guard = self.inner.rules_lock.lock().await;
+        ensure_online(&self.inner.link)?;
+        self.inner
+            .link
+            .send(ConfigAction::ChangeRule(rule.clone()))
+            .await
+            .map_err(|error| link_error(&error))?;
+        let mut rules = lock(&self.inner.rules);
+        if let Some(slot) = rules.iter_mut().find(|cached| cached.name == rule.name) {
+            *slot = rule;
+        } else {
+            rules.push(rule);
+        }
+        drop(rules);
+        Ok(())
+    }
+
+    async fn delete(&self, name: RuleName) -> Result<(), CommandError> {
+        let _guard = self.inner.rules_lock.lock().await;
+        ensure_online(&self.inner.link)?;
+        self.inner
+            .link
+            .send(ConfigAction::DeleteRule(name.clone()))
+            .await
+            .map_err(|error| link_error(&error))?;
+        let mut rules = lock(&self.inner.rules);
+        rules.retain(|rule| rule.name != name);
+        drop(rules);
+        Ok(())
+    }
+}
+
+impl<N, W> ProfileCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn switch(&self, name: ProfileName) -> impl Future<Output = Result<(), CommandError>> + Send {
+        // Profile storage and switching belong to T23; the port answers
+        // honestly until that lands instead of pretending to switch.
+        std::future::ready(Err(CommandError::Failed(format!(
+            "profiles are not available yet (asked for {})",
+            name.as_str()
+        ))))
+    }
+}
+
+impl<N, W> BlocklistCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn refresh(&self, name: SubscriptionName) -> Result<(), CommandError> {
+        self.inner.blocklists.refresh(name).await
+    }
+}
+
+impl<N, W> BlocklistQuery for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn blocklists(&self) -> Result<BlocklistsDto, CommandError> {
+        self.inner.blocklists.blocklists().await
+    }
+}
+
+impl<N, W> BlocklistAdmin for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn set_blocklist_enabled(
+        &self,
+        name: SubscriptionName,
+        enabled: bool,
+    ) -> Result<(), CommandError> {
+        self.inner
+            .blocklists
+            .set_blocklist_enabled(name, enabled)
+            .await
+    }
+
+    async fn add_blocklist(&self, entry: NewBlocklist) -> Result<(), CommandError> {
+        self.inner.blocklists.add_blocklist(entry).await
+    }
+}
+
+impl<N, W> SnapshotSource for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn snapshot(&self) -> impl Future<Output = SnapshotDto> + Send {
+        let pending = self
+            .inner
+            .flow
+            .open_prompts()
+            .into_iter()
+            .map(|open| PendingDto {
+                prompt_id: open.id.0,
+                process: open.view.process_path,
+                destination: open.view.destination,
+                age_secs: open.age_secs,
+            })
+            .collect();
+        let stats = lock(&self.inner.stats).clone();
+        std::future::ready(SnapshotDto {
+            mode: self.inner.cell.get().as_str().to_owned(),
+            daemon_online: self.inner.link.is_online(),
+            profile: None,
+            pending,
+            counts: CountsDto::from(&stats),
+            rules: stats.rules,
+        })
+    }
+}
+
+impl<N, W> RuleListSource for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn list_rules(&self) -> impl Future<Output = Result<Vec<RuleDto>, CommandError>> + Send {
+        let result = ensure_online(&self.inner.link).map(|()| {
+            let rules = lock(&self.inner.rules);
+            rules.iter().map(RuleDto::from).collect()
+        });
+        std::future::ready(result)
+    }
+}
+
+impl<N, W> PromptViewSource for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn prompt_view(
+        &self,
+        id: PromptId,
+    ) -> impl Future<Output = Result<PromptView, CommandError>> + Send {
+        std::future::ready(
+            self.inner
+                .flow
+                .view(id)
+                .ok_or_else(|| CommandError::NotFound(format!("prompt {}", id.0))),
+        )
+    }
+}
+
+impl<N, W> StatsSink for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn ingest(&self, stats: StatsSnapshot, events: Vec<NewEvent>) {
+        *lock(&self.inner.stats) = stats;
+        for event in events {
+            if event.row.verdict != Verdict::Allow {
+                let connection = connection_from_row(&event.row, event.uid);
+                self.inner.recent.push(&connection);
+            }
+            self.inner.subscribers.publish(event_dto(&event));
+            self.inner.ingress.push(event);
+        }
+    }
+}
+
+impl<N, W> ConfigSink for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn replace(&self, snapshot: DaemonSnapshot) {
+        let verdict = default_verdict(&snapshot.config_json);
+        self.inner
+            .flow
+            .set_default_decision(Decision::once(verdict));
+        if snapshot.skipped_rules > 0 {
+            warn!(
+                skipped = snapshot.skipped_rules,
+                "daemon sent rules that failed validation"
+            );
+        }
+        *lock(&self.inner.rules) = snapshot.rules;
+    }
+}
+
+impl<N, W> AlertSink for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn push(&self, alert: AlertRecord) {
+        match alert.level {
+            AlertLevel::Error | AlertLevel::Warning => {
+                warn!(id = alert.id, "daemon alert: {}", alert.message);
+            }
+            AlertLevel::Info => {
+                tracing::info!(id = alert.id, "daemon alert: {}", alert.message);
+            }
+        }
+        let mut alerts = lock(&self.inner.alerts);
+        if alerts.len() >= ALERTS_CAP {
+            alerts.pop_front();
+        }
+        alerts.push_back(alert);
+    }
+}
+
+impl<N, W> TrayCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn act(&self, id: ActionId) {
+        match id {
+            ActionId::SetMode(setting) => {
+                if let Err(error) = self.set_mode(Mode::from(setting)).await {
+                    warn!(%error, "tray could not switch mode");
+                }
+            }
+            ActionId::Pause(minutes) => {
+                if let Some(minutes) = NonZeroU32::new(minutes)
+                    && let Err(error) = self.pause_filtering(minutes).await
+                {
+                    warn!(%error, "tray could not pause filtering");
+                }
+            }
+            ActionId::Resume => {
+                if let Err(error) = self.inner.mode.pause_handler().resume_now().await {
+                    warn!(%error, "tray could not resume filtering");
+                }
+            }
+            ActionId::OpenMonitor => {
+                if let Err(error) = self.inner.launcher.launch_monitor() {
+                    warn!(%error, "could not open the monitor window");
+                }
+            }
+            ActionId::OpenPrompt => {
+                if let Some(open) = self.inner.flow.open_prompts().into_iter().next()
+                    && let Err(error) = self.inner.launcher.open_prompt(open.id)
+                {
+                    warn!(%error, "could not open the prompt window");
+                }
+            }
+            ActionId::AllowDeniedOnce(entry) => {
+                self.allow_denied(entry, RuleDuration::Once).await;
+            }
+            ActionId::AllowDeniedAlways(entry) => {
+                self.allow_denied(entry, RuleDuration::Always).await;
+            }
+            ActionId::Quit => self.inner.quit.notify_one(),
+        }
+        self.refresh_tray();
+    }
+}

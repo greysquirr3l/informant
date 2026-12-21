@@ -129,6 +129,35 @@ fn parse_operator(dto: &OperatorDto, depth: usize) -> Result<Operator, DomainErr
     }
 }
 
+impl From<&Operator> for OperatorDto {
+    fn from(op: &Operator) -> Self {
+        Self {
+            kind: op.kind().as_str().to_owned(),
+            operand: op.operand().as_wire().into_owned(),
+            data: op.data().to_owned(),
+            sensitive: op.sensitive(),
+            list: op.children().iter().map(Self::from).collect(),
+        }
+    }
+}
+
+/// The wire shape of a rule the daemon loaded, for `ListRules` and snapshots.
+impl From<&Rule> for RuleDto {
+    fn from(rule: &Rule) -> Self {
+        Self {
+            name: rule.name.as_str().to_owned(),
+            description: rule.description.clone(),
+            enabled: rule.enabled,
+            precedence: rule.precedence,
+            nolog: rule.nolog,
+            action: rule.verdict.as_str().to_owned(),
+            duration: rule.duration.to_string(),
+            operator: OperatorDto::from(&rule.operator),
+            created: rule.created,
+        }
+    }
+}
+
 impl TryFrom<&RuleDto> for Rule {
     type Error = DomainError;
 

@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use thiserror::Error;
 use tracing::debug;
 
+use crate::adapters::primary::agent;
 use crate::adapters::primary::cli::args::{
     Cli, Command, ExportArgs, ImportArgs, ModeArgs, MonitorArgs, PauseArgs, PromptArgs,
     RulesCommand, RulesDirArgs, StatusArgs,
@@ -84,6 +85,9 @@ pub enum CliError {
     /// The subcommand exists but its runtime is not wired into the binary yet.
     #[error("{0} is not wired up in this build yet")]
     NotWiredYet(&'static str),
+    /// The agent runtime could not start or stopped with an error.
+    #[error("{0}")]
+    AgentRuntime(String),
     /// Built without the `gui` feature.
     #[error("{0} needs the GUI; rebuild with: cargo install --features gui")]
     GuiDisabled(&'static str),
@@ -120,19 +124,20 @@ impl CliError {
 /// Arguments of the agent entry point.
 #[derive(Debug)]
 pub struct AgentArgs {
-    /// Socket the agent will serve.
+    /// Daemon-facing gRPC socket the agent serves.
     pub socket: PathBuf,
 }
 
-/// Hook for `informant agent`. The runtime (daemon link, notifications,
-/// tray, IPC server) is assembled by a later task; this is the one place it
-/// plugs in.
+/// Entry point for `informant agent`: build the async runtime and run until
+/// stopped. `socket` is the daemon-facing gRPC socket; the window IPC socket
+/// is always under `$XDG_RUNTIME_DIR`.
 ///
 /// # Errors
-/// Always [`CliError::NotWiredYet`] until that task lands.
+/// [`CliError::AgentRuntime`] when the runtime or agent cannot start or stops
+/// with an error.
 pub fn run_agent(args: &AgentArgs) -> Result<(), CliError> {
-    debug!(socket = %args.socket.display(), "agent entry point reached");
-    Err(CliError::NotWiredYet("the agent runtime"))
+    debug!(socket = %args.socket.display(), "starting the agent");
+    agent::run(&args.socket).map_err(|error| CliError::AgentRuntime(error.to_string()))
 }
 
 /// Hook for `informant monitor`.
@@ -222,7 +227,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
     let Cli { socket, command } = cli;
     match command {
         Command::Agent => run_agent(&AgentArgs {
-            socket: socket_or_default(socket)?,
+            socket: socket.unwrap_or_else(|| PathBuf::from(agent::DEFAULT_DAEMON_SOCKET)),
         }),
         Command::Monitor(args) => run_monitor(&args),
         // The prompt window fetches its view from the agent, so with the
@@ -580,9 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn hooks_report_not_wired_yet() -> R {
-        let (_, agent) = run_args(&["--socket", "/x.sock", "agent"])?;
-        assert!(matches!(agent, Err(CliError::NotWiredYet(_))));
+    fn hooks_report_expected_errors() -> R {
         let (_, prompt) = run_args(&["--socket", "/x.sock", "prompt", "7"])?;
         let err = prompt.err().ok_or("succeeded")?;
         #[cfg(feature = "gui")]

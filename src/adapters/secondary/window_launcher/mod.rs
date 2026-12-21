@@ -35,6 +35,16 @@ fn command_args(id: PromptId, socket: Option<&Path>) -> Vec<OsString> {
     args
 }
 
+fn monitor_args(socket: Option<&Path>) -> Vec<OsString> {
+    let mut args = Vec::with_capacity(3);
+    if let Some(socket) = socket {
+        args.push(OsString::from("--socket"));
+        args.push(socket.as_os_str().to_owned());
+    }
+    args.push(OsString::from("monitor"));
+    args
+}
+
 impl ChildWindowLauncher {
     /// A launcher for `exe`, passing `socket` to each child when given.
     #[must_use]
@@ -93,6 +103,15 @@ impl ChildWindowLauncher {
         children.push_back(child);
         drop(children);
         Ok(())
+    }
+
+    /// Open the monitor window as an owned child process.
+    ///
+    /// # Errors
+    /// Returns `LaunchError` when the process cannot be started.
+    pub fn open_monitor(&self) -> Result<(), LaunchError> {
+        let args = monitor_args(self.socket.as_deref());
+        self.spawn_with_args(&args)
     }
 
     /// Kill and reap every child still running.

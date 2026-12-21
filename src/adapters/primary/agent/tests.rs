@@ -1,0 +1,727 @@
+//! Integration tests for the assembled agent runtime.
+//!
+//! Each test starts `run_with` on temp-dir sockets with a fake notifier and
+//! launcher, plays the daemon over the gRPC socket and a window over the IPC
+//! socket, then stops the agent and checks what it left behind.
+
+use std::error::Error;
+use std::io;
+use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::sync::{mpsc, oneshot};
+use tokio_stream::Stream;
+use tokio_stream::wrappers::ReceiverStream;
+use tonic::Request as TonicRequest;
+use tonic::transport::{Channel, Endpoint, Uri};
+use tower::service_fn;
+
+use super::config::AgentConfig;
+use super::core::AgentLauncher;
+use super::ports::default_verdict;
+use super::runtime::{ActionWiring, AgentServices, run_with};
+use crate::adapters::primary::grpc::test_support as pb;
+use crate::adapters::primary::grpc::test_support::ui_client::UiClient;
+use crate::adapters::primary::notification_actions::RawSignal;
+use crate::adapters::secondary::blocklist_store::BlocklistPaths;
+use crate::adapters::secondary::sqlite::{Mode as SqliteMode, SqliteStore};
+use crate::application::ipc::{Envelope, Request, Response, SnapshotDto, encode_line, mode, scope};
+use crate::application::prompt_flow::{LaunchError, WindowLauncher};
+use crate::application::prompt_notify::{
+    ActionKey, NotificationId, NotificationSpec, Notifier, NotifyError,
+};
+use crate::application::query_events::{EventFilter, EventQuery};
+use crate::domain::prompt::PromptId;
+use crate::domain::value::{ProcessPath, Verdict};
+
+type R = Result<(), Box<dyn Error>>;
+
+#[derive(Debug)]
+struct FakeNotifier {
+    next_id: AtomicU32,
+    shown: Mutex<Vec<(NotificationId, NotificationSpec)>>,
+    closed: Mutex<Vec<NotificationId>>,
+}
+
+impl FakeNotifier {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            next_id: AtomicU32::new(42),
+            shown: Mutex::new(Vec::new()),
+            closed: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn shown_len(&self) -> usize {
+        self.shown.lock().map_or(0, |shown| shown.len())
+    }
+
+    fn shown(&self) -> Result<Vec<(NotificationId, NotificationSpec)>, String> {
+        self.shown
+            .lock()
+            .map(|shown| shown.clone())
+            .map_err(|error| error.to_string())
+    }
+
+    fn closed(&self) -> Result<Vec<NotificationId>, String> {
+        self.closed
+            .lock()
+            .map(|closed| closed.clone())
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl Notifier for FakeNotifier {
+    fn show(
+        &self,
+        spec: NotificationSpec,
+        _replaces: Option<NotificationId>,
+    ) -> impl std::future::Future<Output = Result<NotificationId, NotifyError>> + Send {
+        let id = NotificationId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        if let Ok(mut shown) = self.shown.lock() {
+            shown.push((id, spec));
+        }
+        std::future::ready(Ok(id))
+    }
+
+    fn close(
+        &self,
+        id: NotificationId,
+    ) -> impl std::future::Future<Output = Result<(), NotifyError>> + Send {
+        if let Ok(mut closed) = self.closed.lock() {
+            closed.push(id);
+        }
+        std::future::ready(Ok(()))
+    }
+
+    fn supports_actions(&self) -> impl std::future::Future<Output = bool> + Send {
+        std::future::ready(true)
+    }
+}
+
+#[derive(Debug, Default)]
+struct FakeLauncher {
+    prompts: Mutex<Vec<PromptId>>,
+    monitors: Mutex<u32>,
+    closed: AtomicBool,
+}
+
+impl FakeLauncher {
+    fn prompts(&self) -> Result<Vec<PromptId>, String> {
+        self.prompts
+            .lock()
+            .map(|prompts| prompts.clone())
+            .map_err(|error| error.to_string())
+    }
+
+    fn monitors(&self) -> Result<u32, String> {
+        self.monitors
+            .lock()
+            .map(|count| *count)
+            .map_err(|error| error.to_string())
+    }
+}
+
+impl WindowLauncher for FakeLauncher {
+    fn open_prompt(&self, id: PromptId) -> Result<(), LaunchError> {
+        if let Ok(mut prompts) = self.prompts.lock() {
+            prompts.push(id);
+        }
+        Ok(())
+    }
+}
+
+impl AgentLauncher for FakeLauncher {
+    fn launch_monitor(&self) -> Result<(), LaunchError> {
+        if let Ok(mut count) = self.monitors.lock() {
+            *count = count.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn close_children(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+    }
+}
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    config: AgentConfig,
+    notifier: Arc<FakeNotifier>,
+    launcher: Arc<FakeLauncher>,
+    signals: mpsc::Sender<RawSignal>,
+    shutdown: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<Result<(), super::config::AgentError>>>,
+}
+
+impl Harness {
+    fn start() -> Result<Self, Box<dyn Error>> {
+        let dir = tempfile::tempdir()?;
+        let daemon_dir = dir.path().join("daemon");
+        std::fs::create_dir(&daemon_dir)?;
+        let runtime_dir = dir.path().join("runtime");
+        std::fs::create_dir(&runtime_dir)?;
+        let config = AgentConfig {
+            daemon_socket: daemon_dir.join("osui.sock"),
+            ipc_socket: runtime_dir.join("informant").join("agent.sock"),
+            history_path: dir.path().join("data/informant/history.db"),
+            config_path: dir.path().join("config/informant/config.toml"),
+            blocklist_paths: BlocklistPaths {
+                metadata: dir.path().join("config/informant/blocklists.toml"),
+                data_dir: dir.path().join("data/informant/blocklists"),
+            },
+            utc_offset_secs: 0,
+            shutdown_grace: Duration::from_secs(2),
+        };
+        let notifier = FakeNotifier::new();
+        let launcher = Arc::new(FakeLauncher::default());
+        let (signals, signal_rx) = mpsc::channel::<RawSignal>(16);
+        let services = AgentServices {
+            notifier: Arc::clone(&notifier),
+            launcher: Arc::clone(&launcher),
+        };
+        let (shutdown, shutdown_rx) = oneshot::channel::<()>();
+        let stream: Pin<Box<dyn Stream<Item = RawSignal> + Send + 'static>> =
+            Box::pin(ReceiverStream::new(signal_rx));
+        let task = tokio::spawn(run_with(
+            config.clone(),
+            services,
+            ActionWiring::Stream(stream),
+            async move {
+                let _ = shutdown_rx.await;
+            },
+        ));
+        Ok(Self {
+            _dir: dir,
+            config,
+            notifier,
+            launcher,
+            signals,
+            shutdown: Some(shutdown),
+            task: Some(task),
+        })
+    }
+
+    async fn wait_ready(&mut self) -> R {
+        let start = Instant::now();
+        loop {
+            if self.config.daemon_socket.exists() && self.config.ipc_socket.exists() {
+                return Ok(());
+            }
+            let finished = self
+                .task
+                .as_ref()
+                .is_some_and(tokio::task::JoinHandle::is_finished);
+            if finished {
+                let task = self.task.take().ok_or("agent task missing")?;
+                let outcome = task.await?;
+                return Err(format!("agent exited before serving: {outcome:?}").into());
+            }
+            if start.elapsed() > Duration::from_secs(5) {
+                return Err("agent did not bind its sockets within 5s".into());
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn stop(&mut self) -> Result<Result<(), super::config::AgentError>, Box<dyn Error>> {
+        if let Some(sender) = self.shutdown.take() {
+            let _ = sender.send(());
+        }
+        let task = self.task.take().ok_or("agent task missing")?;
+        match tokio::time::timeout(Duration::from_secs(5), task).await {
+            Ok(joined) => Ok(joined?),
+            Err(_) => Err("agent did not stop within 5s".into()),
+        }
+    }
+}
+
+async fn wait_until(mut check: impl FnMut() -> bool) -> R {
+    let start = Instant::now();
+    while !check() {
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err("condition not reached within 5s".into());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Ok(())
+}
+
+async fn connect_grpc(path: &Path) -> Result<Channel, Box<dyn Error>> {
+    let path = path.to_owned();
+    let channel = Endpoint::try_from("http://daemon.invalid")?
+        .connect_with_connector(service_fn(move |_: Uri| {
+            let path = path.clone();
+            async move { Ok::<_, io::Error>(TokioIo::new(UnixStream::connect(path).await?)) }
+        }))
+        .await?;
+    Ok(channel)
+}
+
+async fn attach_daemon(
+    path: &Path,
+) -> Result<
+    (
+        mpsc::Sender<pb::NotificationReply>,
+        tonic::Streaming<pb::Notification>,
+    ),
+    Box<dyn Error>,
+> {
+    let mut client = UiClient::new(connect_grpc(path).await?);
+    let (tx, rx) = mpsc::channel(8);
+    // The daemon's first reply is the hello (id 0), matching the protocol.
+    tx.send(pb::NotificationReply::default()).await?;
+    let stream = client
+        .notifications(TonicRequest::new(ReceiverStream::new(rx)))
+        .await?
+        .into_inner();
+    Ok((tx, stream))
+}
+
+fn wire_conn() -> pb::Connection {
+    pb::Connection {
+        protocol: "tcp".into(),
+        src_ip: "192.168.1.5".into(),
+        src_port: 41000,
+        dst_ip: "93.184.216.34".into(),
+        dst_host: "example.com".into(),
+        dst_port: 443,
+        user_id: 1000,
+        process_id: 99,
+        process_path: "/usr/bin/curl".into(),
+        ..pb::Connection::default()
+    }
+}
+
+fn wire_rule() -> pb::Rule {
+    pb::Rule {
+        name: "allow-curl".into(),
+        action: "allow".into(),
+        duration: "always".into(),
+        enabled: true,
+        operator: Some(pb::Operator {
+            r#type: "simple".into(),
+            operand: "process.path".into(),
+            data: "/usr/bin/curl".into(),
+            ..pb::Operator::default()
+        }),
+        ..pb::Rule::default()
+    }
+}
+
+struct IpcPeer {
+    rd: BufReader<OwnedReadHalf>,
+    wr: OwnedWriteHalf,
+    scratch: Vec<u8>,
+}
+
+impl IpcPeer {
+    async fn connect(path: &Path) -> Result<Self, Box<dyn Error>> {
+        let (rd, wr) = UnixStream::connect(path).await?.into_split();
+        Ok(Self {
+            rd: BufReader::new(rd),
+            wr,
+            scratch: Vec::new(),
+        })
+    }
+
+    async fn request(&mut self, id: u64, body: Request) -> Result<Response, Box<dyn Error>> {
+        let envelope = Envelope::new(id, body);
+        encode_line(&envelope, &mut self.scratch)?;
+        self.wr.write_all(&self.scratch).await?;
+        self.wr.flush().await?;
+        let mut line = String::new();
+        let read =
+            tokio::time::timeout(Duration::from_secs(3), self.rd.read_line(&mut line)).await??;
+        if read == 0 {
+            return Err("IPC connection closed before a reply".into());
+        }
+        let reply: Envelope<Response> = serde_json::from_str(&line)?;
+        assert_eq!(reply.id, id);
+        Ok(reply.body)
+    }
+}
+
+#[tokio::test]
+async fn agent_prompts_through_notifications_and_answers_ask_rule() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut client = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let config = "{\"DefaultAction\":\"deny\"}";
+    let reply = client
+        .subscribe(pb::ClientConfig {
+            name: "host".into(),
+            config: config.into(),
+            rules: vec![wire_rule()],
+            ..pb::ClientConfig::default()
+        })
+        .await?
+        .into_inner();
+    assert_eq!(reply.config, config);
+
+    let mut asker = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let ask = tokio::spawn(async move {
+        asker
+            .ask_rule(wire_conn())
+            .await
+            .map(tonic::Response::into_inner)
+    });
+    wait_until(|| h.notifier.shown_len() > 0).await?;
+    let shown = h.notifier.shown()?;
+    let (id, spec) = shown.first().ok_or("notification shown")?;
+    assert_eq!(id.0, 42);
+    assert!(
+        spec.actions
+            .iter()
+            .any(|(key, _)| *key == ActionKey::AllowAlways),
+        "prompt notification offers Allow always"
+    );
+    h.signals
+        .send(RawSignal::Action(
+            id.0,
+            ActionKey::AllowAlways.as_str().to_owned(),
+        ))
+        .await?;
+
+    let rule = tokio::time::timeout(Duration::from_secs(5), ask).await???;
+    assert_eq!(rule.action, "allow");
+    assert_eq!(rule.duration, "always");
+    assert!(rule.enabled);
+    assert!(rule.operator.is_some());
+    assert_eq!(h.launcher.prompts()?, Vec::new());
+    assert_eq!(h.launcher.monitors()?, 0);
+    h.stop().await??;
+    Ok(())
+}
+
+async fn ipc_snapshot(peer: &mut IpcPeer, id: u64) -> Result<SnapshotDto, Box<dyn Error>> {
+    match peer.request(id, Request::snapshot()).await? {
+        Response::Snapshot(snapshot) => Ok(snapshot),
+        other => Err(format!("expected snapshot, got {other:?}").into()),
+    }
+}
+
+async fn start_agent_with_rule_and_stats() -> Result<
+    (
+        Harness,
+        mpsc::Sender<pb::NotificationReply>,
+        tonic::Streaming<pb::Notification>,
+    ),
+    Box<dyn Error>,
+> {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let daemon_socket = h.config.daemon_socket.clone();
+    let mut client = UiClient::new(connect_grpc(&daemon_socket).await?);
+    client
+        .subscribe(pb::ClientConfig {
+            name: "host".into(),
+            config: "{\"DefaultAction\":\"deny\"}".into(),
+            rules: vec![wire_rule()],
+            ..pb::ClientConfig::default()
+        })
+        .await?;
+    let (replies, notifications) = attach_daemon(&daemon_socket).await?;
+    client
+        .ping(pb::PingRequest {
+            id: 7,
+            stats: Some(pb::Statistics {
+                rules: 3,
+                connections: 9,
+                accepted: 7,
+                dropped: 2,
+                ..pb::Statistics::default()
+            }),
+        })
+        .await?;
+    Ok((h, replies, notifications))
+}
+
+async fn toggle_rule_and_settle_from_daemon(
+    peer: &mut IpcPeer,
+    id: u64,
+    replies: &mpsc::Sender<pb::NotificationReply>,
+    notifications: &mut tonic::Streaming<pb::Notification>,
+) -> Result<Response, Box<dyn Error>> {
+    // Disabling a rule reaches the daemon as a full ENABLE/DISABLE payload;
+    // the daemon's reply is what settles the IPC request.
+    let toggle = async {
+        let reply = peer
+            .request(
+                id,
+                Request::ToggleRule {
+                    name: "allow-curl".into(),
+                    enabled: false,
+                },
+            )
+            .await
+            .map_err(|error| -> Box<dyn Error + Send + Sync> { error.to_string().into() })?;
+        Ok::<_, Box<dyn Error + Send + Sync>>(reply)
+    };
+    let daemon_side = async {
+        let note = tokio::time::timeout(Duration::from_secs(3), notifications.message())
+            .await??
+            .ok_or("notification")?;
+        assert_eq!(note.r#type, pb::Action::DisableRule as i32);
+        let wire = note.rules.first().ok_or("rule on the wire")?;
+        assert_eq!(wire.name, "allow-curl");
+        assert!(
+            wire.operator.is_some(),
+            "ENABLE/DISABLE must carry the operator"
+        );
+        replies
+            .send(pb::NotificationReply {
+                id: note.id,
+                code: 0,
+                data: String::new(),
+            })
+            .await?;
+        Ok::<_, Box<dyn Error + Send + Sync>>(())
+    };
+    let (reply, ()) =
+        tokio::try_join!(toggle, daemon_side).map_err(|error| -> Box<dyn Error> { error })?;
+    Ok(reply)
+}
+
+#[tokio::test]
+async fn agent_ipc_drives_snapshot_mode_and_rule_toggle() -> R {
+    let (mut h, replies, mut notifications) = start_agent_with_rule_and_stats().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let snapshot = ipc_snapshot(&mut peer, 1).await?;
+    assert_eq!(snapshot.mode, "alert");
+    assert!(snapshot.daemon_online);
+    assert_eq!(snapshot.counts.connections, 9);
+    assert_eq!(snapshot.counts.allowed, 7);
+    assert_eq!(snapshot.counts.denied, 2);
+    assert_eq!(snapshot.rules, 3);
+    assert!(snapshot.profile.is_none());
+    assert_eq!(snapshot.pending, Vec::new());
+
+    let mode_reply = peer
+        .request(
+            2,
+            Request::SetMode {
+                mode: mode::SILENT_DENY.into(),
+            },
+        )
+        .await?;
+    assert_eq!(mode_reply, Response::Ok);
+    let snapshot = ipc_snapshot(&mut peer, 3).await?;
+    assert_eq!(snapshot.mode, "silent-deny");
+
+    let toggle_reply =
+        toggle_rule_and_settle_from_daemon(&mut peer, 4, &replies, &mut notifications).await?;
+    assert_eq!(toggle_reply, Response::Ok);
+
+    // Toggling to the state it already has is a no-op: no second daemon message.
+    let repeat = peer
+        .request(
+            5,
+            Request::ToggleRule {
+                name: "allow-curl".into(),
+                enabled: false,
+            },
+        )
+        .await?;
+    assert_eq!(repeat, Response::Ok);
+    let unexpected =
+        tokio::time::timeout(Duration::from_millis(200), notifications.message()).await;
+    assert!(
+        unexpected.is_err(),
+        "an idempotent toggle must not notify the daemon"
+    );
+
+    let rules = match peer.request(6, Request::list_rules()).await? {
+        Response::Rules(list) => list.rules,
+        other => return Err(format!("expected rules, got {other:?}").into()),
+    };
+    let rule = rules.first().ok_or("listed rule")?;
+    assert_eq!(rule.name, "allow-curl");
+    assert!(!rule.enabled);
+    assert_eq!(rule.action, "allow");
+    assert_eq!(rule.operator.kind, "simple");
+    assert_eq!(rule.operator.data, "/usr/bin/curl");
+
+    let profile = peer
+        .request(
+            7,
+            Request::SwitchProfile {
+                name: "home".into(),
+            },
+        )
+        .await?;
+    assert!(matches!(profile, Response::Error { .. }));
+
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_ipc_reads_and_answers_a_prompt() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut client = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    client
+        .subscribe(pb::ClientConfig {
+            name: "host".into(),
+            config: "{\"DefaultAction\":\"deny\"}".into(),
+            rules: vec![wire_rule()],
+            ..pb::ClientConfig::default()
+        })
+        .await?;
+    let mut asker = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let ask = tokio::spawn(async move {
+        asker
+            .ask_rule(wire_conn())
+            .await
+            .map(tonic::Response::into_inner)
+    });
+    wait_until(|| h.notifier.shown_len() > 0).await?;
+
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let snapshot = match peer.request(1, Request::snapshot()).await? {
+        Response::Snapshot(snapshot) => snapshot,
+        other => return Err(format!("expected snapshot, got {other:?}").into()),
+    };
+    let pending = snapshot.pending.first().ok_or("pending prompt")?;
+    let prompt_id = pending.prompt_id;
+    assert_ne!(pending.process, "");
+    assert!(
+        pending.destination.contains("example.com"),
+        "{}",
+        pending.destination
+    );
+
+    let view = match peer.request(2, Request::prompt_view(prompt_id)).await? {
+        Response::PromptView(view) => view,
+        other => return Err(format!("expected prompt view, got {other:?}").into()),
+    };
+    assert_eq!(view.prompt_id, prompt_id);
+    assert!(
+        view.destination.contains("example.com"),
+        "{}",
+        view.destination
+    );
+
+    let answer = Request::AnswerPrompt {
+        prompt_id,
+        scope: scope::PROCESS_AND_HOST.into(),
+        verdict: "allow".into(),
+        duration: "always".into(),
+    };
+    assert_eq!(peer.request(3, answer.clone()).await?, Response::Ok);
+    let rule = tokio::time::timeout(Duration::from_secs(5), ask).await???;
+    assert_eq!(rule.action, "allow");
+    assert_eq!(rule.duration, "always");
+    assert!(rule.operator.is_some());
+
+    // Answering again is idempotent: Ok, and the notification is closed once.
+    assert_eq!(peer.request(4, answer).await?, Response::Ok);
+    let closed = h.notifier.closed()?;
+    assert_eq!(closed.len(), 1);
+    assert_eq!(closed.first().map(|id| id.0), Some(42));
+
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn stopping_the_agent_releases_sockets_and_flushes_history() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let daemon_socket = h.config.daemon_socket.clone();
+    let ipc_socket = h.config.ipc_socket.clone();
+    let history_path = h.config.history_path.clone();
+    let launcher = Arc::clone(&h.launcher);
+    let mut client = UiClient::new(connect_grpc(&daemon_socket).await?);
+    let event = pb::Event {
+        connection: Some(wire_conn()),
+        rule: Some(pb::Rule {
+            name: "allow-curl".into(),
+            action: "allow".into(),
+            ..pb::Rule::default()
+        }),
+        unixnano: 1_700_000_000_000_000_000,
+        ..pb::Event::default()
+    };
+    let reply = client
+        .ping(pb::PingRequest {
+            id: 5,
+            stats: Some(pb::Statistics {
+                rules: 1,
+                connections: 1,
+                accepted: 1,
+                events: vec![event],
+                ..pb::Statistics::default()
+            }),
+        })
+        .await?
+        .into_inner();
+    assert_eq!(reply.id, 5);
+
+    h.stop().await??;
+    assert!(
+        !daemon_socket.exists(),
+        "daemon socket file was not removed"
+    );
+    assert!(
+        !ipc_socket.exists(),
+        "window IPC socket file was not removed"
+    );
+    assert!(
+        UnixStream::connect(&daemon_socket).await.is_err(),
+        "daemon socket still answers after shutdown"
+    );
+    assert!(
+        UnixStream::connect(&ipc_socket).await.is_err(),
+        "window IPC socket still answers after shutdown"
+    );
+    assert!(
+        launcher.closed.load(Ordering::Relaxed),
+        "child windows were not closed on shutdown"
+    );
+
+    let store = SqliteStore::open(&history_path, SqliteMode::ReadOnly)?;
+    let page = store.page(&EventFilter::default(), None, 10)?;
+    assert_eq!(page.rows.len(), 1);
+    let stored = page.rows.first().ok_or("stored event")?;
+    assert_eq!(
+        stored.row.process.as_ref().map(ProcessPath::as_str),
+        Some("/usr/bin/curl")
+    );
+    assert_eq!(stored.row.verdict, Verdict::Allow);
+    assert_eq!(stored.row.timestamp_nanos, 1_700_000_000_000_000_000);
+    assert_eq!(
+        stored
+            .rule
+            .as_ref()
+            .map(crate::domain::value::RuleName::as_str),
+        Some("allow-curl")
+    );
+    Ok(())
+}
+
+#[test]
+fn default_verdict_reads_the_daemons_default_action() {
+    assert_eq!(
+        default_verdict(r#"{"DefaultAction":"allow"}"#),
+        Verdict::Allow
+    );
+    assert_eq!(
+        default_verdict(r#"{"defaultAction":"deny"}"#),
+        Verdict::Deny
+    );
+    assert_eq!(default_verdict("not json"), Verdict::Deny);
+    assert_eq!(default_verdict("{}"), Verdict::Deny);
+    assert_eq!(
+        default_verdict(r#"{"DefaultAction":"nonsense"}"#),
+        Verdict::Deny
+    );
+}
