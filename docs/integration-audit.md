@@ -152,7 +152,9 @@ No critical or high-severity findings remain after F-01. F-02 is fail-closed (th
   `PromptQueue::auto_answered`, `PromptFlow::slot_count`, `ConnectionsModel::event_count` and
   `ingest_parts`, `SwitchState::is_on`/`is_pending`, `settle_toggle`, `CountryLookup::cached_len`,
   `DaemonLinkAdapter::pending_len`, `ChildWindowLauncher::live_count` and `SqliteStore::open_in_memory`.
-  Per-item evidence is in `docs/stub-audit.md`.
+  `ToggleSettlement` (`src/application/rules_view.rs`) was left public by that pass and is
+  gated with its only producer, `settle_toggle`, after the T29 evaluation. Per-item evidence is
+  in `docs/stub-audit.md`.
 
 ### F-06 — `PostAlert` records are buffered but never surfaced (Low, reported)
 

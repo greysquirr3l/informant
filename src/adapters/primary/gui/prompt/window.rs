@@ -240,7 +240,8 @@ impl PromptWindow {
         self.switch_prompt(id, window, cx);
     }
 
-    fn toggle_details(&mut self, cx: &mut Context<'_, Self>) {
+    /// Flips the Details panel and re-renders the card.
+    pub(super) fn toggle_details(&mut self, cx: &mut Context<'_, Self>) {
         self.ui.details_open = !self.ui.details_open;
         self.refresh(cx);
     }

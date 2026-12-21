@@ -75,9 +75,17 @@ Reasoning:
   monitor on a prefilled rule or editor. Wiring `#p-advanced` would require a new
   cross-window feature (launch/IPC from the prompt process into the monitor with a
   pre-created `RuleEditorState`), which the task excludes.
-- `#p-user-rule` has no backend either: the rule model and OpenSnitch operator set
-  carry process/host/port-style operands, not a user selector, and Little
-  Snitch's "rule for a user" interaction has no protocol equivalent here.
+- `#p-user-rule` has no backend either, but the rule model is not the obstacle:
+  `Operand::UserId`/`Operand::UserName` exist (`src/domain/rule.rs:94-95`, evaluated
+  at `:469` against `Connection.uid`, `src/domain/connection.rs:94`), and the T22
+  editor already has a "User id" field that compiles to
+  `Operator::simple(Operand::UserId, ...)` (`src/application/rules_editor.rs:63-64,219-223`,
+  rendered by `src/adapters/primary/gui/rules_html.rs:482-502`). What is missing is on
+  the prompt side: `PromptViewDto` (`src/application/ipc.rs:442-461`) carries no
+  `uid`, and `prompt/client.rs` sends only `PromptView`, `Snapshot` and
+  `AnswerPrompt`, so the prompt process never sees the owning user and cannot save
+  a rule. (Corrected after the independent T29 evaluation; the first draft of this
+  audit blamed the rule model, which was wrong.)
 - A disabled button that can never become enabled is a placeholder in shipped UI.
   Removing the two buttons, their two now-unused SVG symbols
   (`#p-personadd`, `#p-pencil`), their dead CSS rule
@@ -103,12 +111,12 @@ were removed with it.
 
 | Item | Old location | Disposition | New location / notes |
 |---|---|---|---|
-| `run_blocklists_window` | `gui/blocklists.rs:426` (audit :417) | Deleted | No CLI subcommand or monitor path reached it; the monitor mounts `BlocklistsView` directly (`gui/monitor/shell.rs:718-736`). Its identity test was removed too. |
+| `run_blocklists_window` | `gui/blocklists.rs:426` (audit :417) | Deleted | No CLI subcommand or monitor path reached it; the monitor mounts `BlocklistsView` directly (`gui/monitor/shell.rs:719-738`). Its identity test was removed too. |
 | `BlocklistsError` | `gui/blocklists.rs:46` | Deleted | Only used by `run_blocklists_window`. |
 | `WINDOW_TITLE` (blocklists) | `gui/blocklists.rs:38` | Deleted | Only used by the deleted dev window and its identity test. |
-| `PromptQueue::auto_answered` | `domain/prompt.rs:368` | Narrowed | `#[cfg(test)] pub(crate)` at `domain/prompt.rs:368-369`; still used by the retention test at `prompt.rs:767`. |
+| `PromptQueue::auto_answered` | `domain/prompt.rs:368` | Narrowed | `#[cfg(test)] pub(crate)` at `domain/prompt.rs:368-369`; still used by the retention test at `prompt.rs:768`. |
 | `PromptFlow::slot_count` | `application/prompt_flow.rs:239` | Narrowed | `#[cfg(test)] pub(crate)` at `application/prompt_flow.rs:238-240`; tests in `prompt_flow/tests.rs`. |
-| `ConnectionsModel::event_count` | `application/connections_model.rs:81` | Narrowed | `#[cfg(test)] pub(crate) const fn` at `connections_model.rs:85-87`; used by model tests and `monitor/shell.rs:1562` test. |
+| `ConnectionsModel::event_count` | `application/connections_model.rs:81` | Narrowed | `#[cfg(test)] pub(crate) const fn` at `connections_model.rs:85-87`; used by model tests and `monitor/shell.rs:1563` test. |
 | `ConnectionsModel::ingest_parts` | `application/connections_model.rs:151` | Narrowed | `#[cfg(test)] pub(crate)` at `connections_model.rs:157-158`; live/stored paths use `ingest_live`/`ingest_stored`. Test-only imports `EventRow`, `RowFacts`, `RuleName` gated at `connections_model.rs:21,24,28`. |
 | `SwitchState::is_on` | `application/rules_view.rs:213` | Narrowed | `#[cfg(test)] pub(crate)` at `rules_view.rs:212-214`; the HTML renderer matches variants directly. |
 | `SwitchState::is_pending` | `application/rules_view.rs:219` | Narrowed | `#[cfg(test)] pub(crate)` at `rules_view.rs:219-221`. |
@@ -139,7 +147,8 @@ HTML fallback called `visible_range` despite the old doc comment claiming one di
 `visible_range_handles_edges_and_scrolling`. Real windowing coverage already lives
 in the headless list tests `fifty_thousand_events_build_only_a_screenful_of_rows`
 and `scrolling_moves_the_window_without_building_every_row` in
-`monitor/shell.rs:1536-1610`, which assert which rows the list actually builds.
+`monitor/shell.rs:1543` and `monitor/shell.rs:1587`, which assert which rows the
+list actually builds.
 
 ## F-10 duplicated history path resolver
 
@@ -153,7 +162,7 @@ One resolver now lives in the always-compiled SQLite secondary adapter:
   reads the process environment and calls `history_path`; gated
   `#[cfg(feature = "gui")]` because only window code uses it, so no-gui builds have
   no dead function.
-- Tests: `path_tests` at `sqlite/mod.rs:298-341` (absolute state home, HOME
+- Tests: `path_tests` at `sqlite/mod.rs:298-340` (absolute state home, HOME
   fallback, relative/empty/absent rejection).
 
 Call sites updated:
@@ -200,8 +209,8 @@ No trait was added and `domain/` is untouched.
   `detect_reduced_motion(|key| std::env::var(key).ok())` instead of passing a
   literal `false` to `open`; the doc comment mentions
   `INFORMANT_REDUCE_MOTION`.
-- `src/adapters/primary/gui/blocklists.rs:279`: already called
-  `detect_reduced_motion` at HEAD (`HEAD:src/adapters/primary/gui/blocklists.rs:270`
+- `src/adapters/primary/gui/blocklists.rs:263`: already called
+  `detect_reduced_motion` at HEAD (`HEAD:src/adapters/primary/gui/blocklists.rs:279`
   is the `detect_reduced_motion` line); the brief's "literal `false`" note was
   stale, so no edit was made.
 - `src/adapters/primary/gui/css_tests.rs`: added `RULES_CSS` (import at `:5`) to
@@ -237,9 +246,11 @@ No trait was added and `domain/` is untouched.
 
 1. Prompt window rule-entry buttons: restoring the reference's person-add/pencil
    controls needs a cross-window feature (a prompt → monitor launch/IPC that opens
-   the T22 rule editor prefilled from the prompt's connection) and, for a user
-   rule, a rule-model operator that the OpenSnitch protocol can round-trip. Add
-   both together if desired; do not re-add disabled placeholders.
+   the T22 rule editor prefilled from the prompt's connection). The pencil needs
+   only that. The person-add additionally needs a `uid` field on `PromptViewDto`
+   (`src/application/ipc.rs:442-461`) and a way for the prompt process to save a
+   rule; the user operand itself already exists (`Operand::UserId`, editor field
+   "User id"). Add them together if desired; do not re-add disabled placeholders.
 2. Optionally extend the `css_tests.rs` scanners to the remaining four
    stylesheets; `rules.css` now has parity with `prompt.css`.
 3. Optionally drop the redundant `view_api_is_reachable` test in

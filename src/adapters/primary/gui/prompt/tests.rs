@@ -379,6 +379,38 @@ impl PromptHarness {
     }
 }
 
+fn details_panel_present(h: &mut PromptHarness) -> Result<bool, Box<dyn std::error::Error>> {
+    let page = h.page.clone();
+    h.cx.run_until_parked();
+    h.cx.update(|cx| {
+        let doc = page.read(cx).handle();
+        let found = doc
+            .query_selector(cx, ".p-details")
+            .map_err(|error| error.to_string())?;
+        Ok::<bool, Box<dyn std::error::Error>>(found.is_some())
+    })
+}
+
+#[test]
+fn details_toggle_opens_and_closes_the_details_panel() -> R {
+    let mut h = PromptHarness::open(&fixture(), false)?;
+    assert!(
+        !details_panel_present(&mut h)?,
+        "the details panel starts closed"
+    );
+    h.update(|state, _window, cx| state.toggle_details(cx))?;
+    assert!(
+        details_panel_present(&mut h)?,
+        "the details panel opens after one toggle"
+    );
+    h.update(|state, _window, cx| state.toggle_details(cx))?;
+    assert!(
+        !details_panel_present(&mut h)?,
+        "the details panel closes again"
+    );
+    Ok(())
+}
+
 fn view_b() -> PromptView {
     let mut b = fixture();
     b.id = PromptId(8);

@@ -448,12 +448,15 @@ impl PendingOp {
 }
 
 /// The outcome of a toggle the daemon answered.
+///
+/// Only the test-only `settle_toggle` builds it, so it is gated with it.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ToggleSettlement {
+pub(crate) struct ToggleSettlement {
     /// Whether the rule ends up enabled.
-    pub enabled: bool,
+    pub(crate) enabled: bool,
     /// True when the daemon answered OK.
-    pub confirmed: bool,
+    pub(crate) confirmed: bool,
 }
 
 /// Decide a rule's displayed state after the daemon's reply.
