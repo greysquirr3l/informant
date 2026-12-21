@@ -12,7 +12,7 @@
 //!
 //! Nothing calls either entry point yet: `run_agent` in
 //! `adapters/primary/cli/commands.rs` is still a `NotWiredYet` hook, and the
-//! agent runtime assembly belongs to a later task.
+//! agent runtime assembly is task T32.
 
 mod icons;
 
@@ -78,13 +78,18 @@ fn resolve_start(result: Result<TrayService, TrayError>) -> Result<Option<TraySe
     match result {
         Ok(service) => Ok(Some(service)),
         Err(err) if should_skip(&err) => {
-            if !NO_HOST_LOGGED.swap(true, Ordering::Relaxed) {
+            if claim_no_host_log(&NO_HOST_LOGGED) {
                 warn!("no StatusNotifier host; continuing without a tray");
             }
             Ok(None)
         }
         Err(err) => Err(err),
     }
+}
+
+/// Claim the right to log a missing host: true for exactly one caller.
+fn claim_no_host_log(guard: &AtomicBool) -> bool {
+    !guard.swap(true, Ordering::Relaxed)
 }
 
 /// Hands clicked actions to the consumer without ever blocking.
@@ -446,6 +451,14 @@ mod tests {
     fn skip_path_returns_no_tray_not_an_error() {
         let outcome = resolve_start(Err(TrayError::NoHost));
         assert!(matches!(outcome, Ok(None)));
+    }
+
+    #[test]
+    fn the_missing_host_warning_is_claimed_once() {
+        let guard = std::sync::atomic::AtomicBool::new(false);
+        assert!(claim_no_host_log(&guard));
+        assert!(!claim_no_host_log(&guard));
+        assert!(!claim_no_host_log(&guard));
     }
 
     #[test]
