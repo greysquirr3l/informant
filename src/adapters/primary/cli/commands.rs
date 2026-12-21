@@ -95,6 +95,9 @@ pub enum CliError {
         /// Why it did not open.
         reason: String,
     },
+    /// The agent's prompt view could not be parsed for the window.
+    #[error("the agent sent an invalid prompt view: {0}")]
+    BadPromptView(String),
 }
 
 impl CliError {
@@ -152,7 +155,8 @@ pub fn run_monitor(args: &MonitorArgs) -> Result<(), CliError> {
 /// # Errors
 /// [`CliError::GuiDisabled`] without the `gui` feature; with it, the same
 /// agent errors as `status`, [`CliError::Refused`] when the prompt is gone,
-/// and [`CliError::Window`] when the window cannot be opened.
+/// [`CliError::BadPromptView`] when the agent sends a malformed view, and
+/// [`CliError::Window`] when the window cannot be opened.
 pub fn run_prompt(args: &PromptArgs, socket: &Path) -> Result<(), CliError> {
     debug!(prompt = args.id.0, "prompt window requested");
     prompt_window(args.id, socket)
@@ -166,12 +170,8 @@ fn prompt_window(id: crate::domain::prompt::PromptId, socket: &Path) -> Result<(
         Response::Error { code, message } => return Err(CliError::Refused { code, message }),
         _ => return Err(CliError::UnexpectedReply),
     };
-    let view = crate::application::prompt_wire::prompt_view_from_dto(dto).map_err(|error| {
-        CliError::Window {
-            what: "the prompt window",
-            reason: error.to_string(),
-        }
-    })?;
+    let view = crate::application::prompt_wire::prompt_view_from_dto(dto)
+        .map_err(|error| CliError::BadPromptView(error.to_string()))?;
     crate::adapters::primary::gui::prompt::run_prompt(&view, socket).map_err(|error| {
         CliError::Window {
             what: "the prompt window",

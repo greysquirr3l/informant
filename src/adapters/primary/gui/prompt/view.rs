@@ -282,6 +282,8 @@ pub(super) fn render_body(view: &PromptView, ui: &PromptUiState, pending: &[Pend
     let details_html = details_markup(ui, &destination, &process_path);
     let notice_html = notice_markup(ui);
 
+    // TODO(T22): enable the add-user-rule and advanced-editor buttons once
+    // the rules editor has a backend to open; they ship disabled until then.
     format!(
         "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\
 <symbol id=\"p-app\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"5\" width=\"16\" height=\"14\" rx=\"3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M4 9h16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/></symbol>\
@@ -296,9 +298,9 @@ pub(super) fn render_body(view: &PromptView, ui: &PromptUiState, pending: &[Pend
 <div class=\"p-headline\"><span class=\"p-headline-text\">{headline}</span>{badge_html}</div>\
 {status_html}\
 <div class=\"p-strip\" role=\"toolbar\" aria-label=\"Prompt actions\">\
-<button id=\"p-user-rule\" class=\"p-icon-btn\" type=\"button\" aria-label=\"Add rule for a user\"><svg viewBox=\"0 0 24 24\"><use href=\"#p-personadd\"/></svg></button>\
+<button id=\"p-user-rule\" class=\"p-icon-btn p-icon-btn-off\" type=\"button\" aria-label=\"Add rule for a user\" disabled><svg viewBox=\"0 0 24 24\"><use href=\"#p-personadd\"/></svg></button>\
 <button id=\"p-info\" class=\"p-icon-btn\" type=\"button\" aria-label=\"Details\" aria-pressed=\"{info_pressed}\"><svg viewBox=\"0 0 24 24\"><use href=\"#p-info\"/></svg></button>\
-<button id=\"p-advanced\" class=\"p-icon-btn\" type=\"button\" aria-label=\"Advanced rule editor\"><svg viewBox=\"0 0 24 24\"><use href=\"#p-pencil\"/></svg></button>\
+<button id=\"p-advanced\" class=\"p-icon-btn p-icon-btn-off\" type=\"button\" aria-label=\"Advanced rule editor\" disabled><svg viewBox=\"0 0 24 24\"><use href=\"#p-pencil\"/></svg></button>\
 </div>\
 </header>\
 <div class=\"p-body\">\

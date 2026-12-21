@@ -112,6 +112,12 @@
   background: var(--hover);
   color: var(--text);
 }
+.p-icon-btn-off,
+.p-icon-btn-off:hover {
+  color: var(--border);
+  background: transparent;
+  cursor: default;
+}
 .p-icon-btn svg {
   width: 15px;
   height: 15px;

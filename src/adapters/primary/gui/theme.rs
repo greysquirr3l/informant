@@ -62,6 +62,21 @@ pub fn detect_system(lookup: impl Fn(&str) -> Option<String>) -> ThemeMode {
     })
 }
 
+/// Picks the reduced-motion preference without a portal:
+/// `INFORMANT_REDUCE_MOTION` set to `1`, `true`, `on` or `yes` (trimmed,
+/// case-insensitive) turns motion off; any other value or unset leaves it on.
+///
+/// `lookup` is the environment accessor, so tests can pass a table.
+#[must_use]
+pub fn detect_reduced_motion(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    lookup("INFORMANT_REDUCE_MOTION").is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
 /// Why a theme could not be read from the stylesheet.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ThemeError {
@@ -260,6 +275,24 @@ mod tests {
         ];
         for (env, want) in cases {
             assert_eq!(detect_system(table(env)), want, "env {env:?}");
+        }
+    }
+
+    #[test]
+    fn reduced_motion_detection_table() {
+        let cases: [(&'static [(&'static str, &'static str)], bool); 9] = [
+            (&[], false),
+            (&[("INFORMANT_REDUCE_MOTION", "1")], true),
+            (&[("INFORMANT_REDUCE_MOTION", " TRUE ")], true),
+            (&[("INFORMANT_REDUCE_MOTION", "on")], true),
+            (&[("INFORMANT_REDUCE_MOTION", "yes")], true),
+            (&[("INFORMANT_REDUCE_MOTION", "0")], false),
+            (&[("INFORMANT_REDUCE_MOTION", "false")], false),
+            (&[("INFORMANT_REDUCE_MOTION", "off")], false),
+            (&[("INFORMANT_REDUCE_MOTION", "maybe")], false),
+        ];
+        for (env, want) in cases {
+            assert_eq!(detect_reduced_motion(table(env)), want, "env {env:?}");
         }
     }
 

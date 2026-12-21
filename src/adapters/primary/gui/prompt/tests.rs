@@ -1,14 +1,18 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyWindowHandle, AppContext as _, Entity, HeadlessAppContext, IntoElement, Render, Window, div,
-    prelude::*, px, size,
+    AnyWindowHandle, AppContext as _, Context, Entity, HeadlessAppContext, IntoElement, Render,
+    Window, div, prelude::*, px, size,
 };
 use sparklemotion::adapters::primary::document::HtmlDocument;
 use sparklemotion::domain::item::DisplayItem;
 
+use super::client::FetchOutcome;
 use super::view::{self, KeyAction, PromptUiState};
+use super::window::PromptWindow;
 use super::*;
+use crate::adapters::primary::gui::theme::{Theme, ThemeMode};
 use crate::application::ipc::{DurationOptionDto, PendingDto, PromptViewDto, ScopeOptionDto};
 use crate::application::prompt_wire::{
     answer_request, prompt_view_from_dto, prompt_view_to_dto, scope_from_wire, scope_to_wire,
@@ -88,7 +92,7 @@ fn pending_fixture() -> Vec<PendingDto> {
     ]
 }
 
-const SNAPSHOT: &str = r##"<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="p-app" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 9h16" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol><symbol id="p-chev" viewBox="0 0 24 24"><path d="M8 9l4-4 4 4M8 15l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol><symbol id="p-personadd" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 20c0-3 3-5 6-5s6 2 6 5M19 8v6M16 11h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol><symbol id="p-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v6M12 7.5v.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol><symbol id="p-pencil" viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16l-1 4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol></svg><div class="p-card"><div class="p-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#p-app"/></svg></div><header class="p-head"><div class="p-headline"><span class="p-headline-text">Visual Studio Code wants to connect to main.vscode-cdn.net</span><button id="pending-badge" class="p-badge" type="button" popovertarget="pending-menu" style="anchor-name: --prompt-pending" aria-label="Other pending prompts">+2</button></div><div class="p-status" role="status">auto-answered 3 minutes ago</div><div class="p-strip" role="toolbar" aria-label="Prompt actions"><button id="p-user-rule" class="p-icon-btn" type="button" aria-label="Add rule for a user"><svg viewBox="0 0 24 24"><use href="#p-personadd"/></svg></button><button id="p-info" class="p-icon-btn" type="button" aria-label="Details" aria-pressed="false"><svg viewBox="0 0 24 24"><use href="#p-info"/></svg></button><button id="p-advanced" class="p-icon-btn" type="button" aria-label="Advanced rule editor"><svg viewBox="0 0 24 24"><use href="#p-pencil"/></svg></button></div></header><div class="p-body"><div class="p-duration-row"><button id="duration-toggle" class="p-duration" type="button" popovertarget="duration-menu" style="anchor-name: --prompt-duration" aria-label="Choose duration"><span>Forever</span><svg viewBox="0 0 24 24"><use href="#p-chev"/></svg></button></div><div class="p-scope-list"><label class="p-scope" data-scope="process-any" data-scope-first="true"><input type="radio" name="p-scope" value="process-any"><span class="p-scope-text">Any connection</span></label><div class="p-scope-row"><label class="p-scope" data-scope="process-and-domain"><input type="radio" name="p-scope" value="process-and-domain" checked></label><button type="button" class="p-scope-trigger" popovertarget="scope-menu" style="anchor-name: --prompt-scope" aria-label="Choose scope"><span>Only domain vscode-cdn.net</span><svg viewBox="0 0 24 24"><use href="#p-chev"/></svg></button></div></div><div class="p-actions"><button id="deny-btn" class="btn tonal p-deny" type="button">Deny</button><button id="allow-btn" class="btn primary p-allow" type="button">Allow</button></div></div></div><div id="pending-menu" popover class="menu p-menu p-pending-menu" style="position-anchor: --prompt-pending"><button class="menu-item p-pending-item" type="button" data-prompt-id="8"><span class="p-pending-proc">/usr/bin/curl</span><span class="p-pending-dest">example.com:443 (tcp)</span></button></div><div id="scope-menu" popover class="menu p-menu" style="position-anchor: --prompt-scope"><button class="menu-item p-scope-item" type="button" data-scope="process-and-domain" aria-selected="true">Only domain vscode-cdn.net</button><button class="menu-item p-scope-item" type="button" data-scope="process-and-host" aria-selected="false">Only host main.vscode-cdn.net</button><button class="menu-item p-scope-item" type="button" data-scope="process-and-port" aria-selected="false">Only port 443</button></div><div id="duration-menu" popover class="menu p-menu" style="position-anchor: --prompt-duration"><button class="menu-item p-duration-item" type="button" data-duration="once" aria-selected="false">Once</button><button class="menu-item p-duration-item" type="button" data-duration="5m" aria-selected="false">5 minutes</button><button class="menu-item p-duration-item" type="button" data-duration="always" aria-selected="true">Forever</button></div>"##;
+const SNAPSHOT: &str = r##"<svg width="0" height="0" style="position:absolute" aria-hidden="true"><symbol id="p-app" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 9h16" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol><symbol id="p-chev" viewBox="0 0 24 24"><path d="M8 9l4-4 4 4M8 15l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol><symbol id="p-personadd" viewBox="0 0 24 24"><circle cx="10" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 20c0-3 3-5 6-5s6 2 6 5M19 8v6M16 11h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol><symbol id="p-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 11v6M12 7.5v.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol><symbol id="p-pencil" viewBox="0 0 24 24"><path d="M4 20l4-1 11-11-3-3L5 16l-1 4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol></svg><div class="p-card"><div class="p-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><use href="#p-app"/></svg></div><header class="p-head"><div class="p-headline"><span class="p-headline-text">Visual Studio Code wants to connect to main.vscode-cdn.net</span><button id="pending-badge" class="p-badge" type="button" popovertarget="pending-menu" style="anchor-name: --prompt-pending" aria-label="Other pending prompts">+2</button></div><div class="p-status" role="status">auto-answered 3 minutes ago</div><div class="p-strip" role="toolbar" aria-label="Prompt actions"><button id="p-user-rule" class="p-icon-btn p-icon-btn-off" type="button" aria-label="Add rule for a user" disabled><svg viewBox="0 0 24 24"><use href="#p-personadd"/></svg></button><button id="p-info" class="p-icon-btn" type="button" aria-label="Details" aria-pressed="false"><svg viewBox="0 0 24 24"><use href="#p-info"/></svg></button><button id="p-advanced" class="p-icon-btn p-icon-btn-off" type="button" aria-label="Advanced rule editor" disabled><svg viewBox="0 0 24 24"><use href="#p-pencil"/></svg></button></div></header><div class="p-body"><div class="p-duration-row"><button id="duration-toggle" class="p-duration" type="button" popovertarget="duration-menu" style="anchor-name: --prompt-duration" aria-label="Choose duration"><span>Forever</span><svg viewBox="0 0 24 24"><use href="#p-chev"/></svg></button></div><div class="p-scope-list"><label class="p-scope" data-scope="process-any" data-scope-first="true"><input type="radio" name="p-scope" value="process-any"><span class="p-scope-text">Any connection</span></label><div class="p-scope-row"><label class="p-scope" data-scope="process-and-domain"><input type="radio" name="p-scope" value="process-and-domain" checked></label><button type="button" class="p-scope-trigger" popovertarget="scope-menu" style="anchor-name: --prompt-scope" aria-label="Choose scope"><span>Only domain vscode-cdn.net</span><svg viewBox="0 0 24 24"><use href="#p-chev"/></svg></button></div></div><div class="p-actions"><button id="deny-btn" class="btn tonal p-deny" type="button">Deny</button><button id="allow-btn" class="btn primary p-allow" type="button">Allow</button></div></div></div><div id="pending-menu" popover class="menu p-menu p-pending-menu" style="position-anchor: --prompt-pending"><button class="menu-item p-pending-item" type="button" data-prompt-id="8"><span class="p-pending-proc">/usr/bin/curl</span><span class="p-pending-dest">example.com:443 (tcp)</span></button></div><div id="scope-menu" popover class="menu p-menu" style="position-anchor: --prompt-scope"><button class="menu-item p-scope-item" type="button" data-scope="process-and-domain" aria-selected="true">Only domain vscode-cdn.net</button><button class="menu-item p-scope-item" type="button" data-scope="process-and-host" aria-selected="false">Only host main.vscode-cdn.net</button><button class="menu-item p-scope-item" type="button" data-scope="process-and-port" aria-selected="false">Only port 443</button></div><div id="duration-menu" popover class="menu p-menu" style="position-anchor: --prompt-duration"><button class="menu-item p-duration-item" type="button" data-duration="once" aria-selected="false">Once</button><button class="menu-item p-duration-item" type="button" data-duration="5m" aria-selected="false">5 minutes</button><button class="menu-item p-duration-item" type="button" data-duration="always" aria-selected="true">Forever</button></div>"##;
 
 #[test]
 fn snapshot_renders_the_prompt_card_for_a_fixture() {
@@ -231,6 +235,37 @@ impl Render for Shell {
     }
 }
 
+fn painted_texts(
+    cx: &mut HeadlessAppContext,
+    handle: AnyWindowHandle,
+    page: &Entity<HtmlDocument>,
+) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    for _ in 0..3 {
+        cx.update_window(handle, |_, window, _| window.refresh())
+            .map_err(|error| error.to_string())?;
+        cx.run_until_parked();
+    }
+    let texts = cx
+        .update(|cx| {
+            let doc = page.read(cx).handle();
+            let frame = doc.frame(cx)?;
+            let mut texts: Vec<String> = Vec::new();
+            for item in frame.flat.items() {
+                if let DisplayItem::GlyphRun(run) = item
+                    && let Ok(text) = doc.read(cx, |doc| doc.text_content(run.node))
+                {
+                    let text = text.trim().to_owned();
+                    if !text.is_empty() && !texts.contains(&text) {
+                        texts.push(text);
+                    }
+                }
+            }
+            Some(texts)
+        })
+        .ok_or("no painted frame")?;
+    Ok(texts)
+}
+
 fn painted_text(html: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let text_system: Arc<dyn gpui::PlatformTextSystem> =
         Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
@@ -251,30 +286,205 @@ fn painted_text(html: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
         .map_err(|error| error.to_string())?;
     let handle: AnyWindowHandle = window.into();
     cx.simulate_window_scale_factor_change(handle, 1.0);
-    for _ in 0..3 {
-        cx.update_window(handle, |_, window, _| window.refresh())
+    painted_texts(&mut cx, handle, &page)
+}
+
+fn body_class(
+    cx: &mut HeadlessAppContext,
+    page: &Entity<HtmlDocument>,
+) -> Result<String, Box<dyn std::error::Error>> {
+    cx.update(|cx| {
+        let doc = page.read(cx).handle();
+        let body = doc
+            .query_selector(cx, "body")
+            .map_err(|error| error.to_string())?
+            .ok_or("no body element")?;
+        let class = doc
+            .read(cx, |doc| doc.attribute(body, "class"))
             .map_err(|error| error.to_string())?;
-        cx.run_until_parked();
-    }
-    let texts = cx
-        .update(|cx| {
-            let handle = page.read(cx).handle();
-            let frame = handle.frame(cx)?;
-            let mut texts: Vec<String> = Vec::new();
-            for item in frame.flat.items() {
-                if let DisplayItem::GlyphRun(run) = item
-                    && let Ok(text) = handle.read(cx, |doc| doc.text_content(run.node))
-                {
-                    let text = text.trim().to_owned();
-                    if !text.is_empty() && !texts.contains(&text) {
-                        texts.push(text);
-                    }
-                }
-            }
-            Some(texts)
+        Ok::<String, Box<dyn std::error::Error>>(class.unwrap_or_default())
+    })
+}
+
+/// A headless prompt window wired like `open` without a real compositor or
+/// agent socket, so the switch path can be driven with a constructed outcome.
+struct PromptHarness {
+    cx: HeadlessAppContext,
+    root: Entity<PromptWindow>,
+    handle: AnyWindowHandle,
+    page: Entity<HtmlDocument>,
+}
+
+impl PromptHarness {
+    fn open(view: &PromptView, reduce_motion: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        let text_system: Arc<dyn gpui::PlatformTextSystem> =
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+        let mut cx = HeadlessAppContext::with_platform(
+            text_system,
+            Arc::new(()),
+            gpui_platform::current_headless_renderer,
+        );
+        let ui = PromptUiState::initial(view);
+        let html = view::document(
+            view,
+            &ui,
+            &pending_fixture(),
+            ThemeMode::Dark,
+            reduce_motion,
+        );
+        let page = cx
+            .update(|cx| HtmlDocument::new(&html, "", cx))
+            .map_err(|error| error.to_string())?;
+        let page = cx.update(|cx| cx.new(|_| page));
+        let theme = Theme::load(ThemeMode::Dark)?;
+        let root_page = page.clone();
+        let root_view = view.clone();
+        let root = cx.update(|cx| {
+            cx.new(|cx| {
+                PromptWindow::new(
+                    root_page,
+                    Box::new(root_view),
+                    PathBuf::from("/nonexistent/informant-test.sock"),
+                    ThemeMode::Dark,
+                    reduce_motion,
+                    &theme,
+                    cx,
+                )
+            })
+        });
+        let window_root = root.clone();
+        let window = cx
+            .open_window(size(px(440.0), px(300.0)), move |_, _| window_root)
+            .map_err(|error| error.to_string())?;
+        let handle: AnyWindowHandle = window.into();
+        cx.simulate_window_scale_factor_change(handle, 1.0);
+        Ok(Self {
+            cx,
+            root,
+            handle,
+            page,
         })
-        .ok_or("no painted frame")?;
-    Ok(texts)
+    }
+
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut PromptWindow, &mut Window, &mut Context<'_, PromptWindow>) -> R,
+    ) -> Result<R, Box<dyn std::error::Error>> {
+        let root = self.root.clone();
+        self.cx
+            .update_window(self.handle, |_, window, cx| {
+                root.update(cx, |state, cx| f(state, window, cx))
+            })
+            .map_err(|error| error.to_string().into())
+    }
+}
+
+fn view_b() -> PromptView {
+    let mut b = fixture();
+    b.id = PromptId(8);
+    b.app_name = "curl".into();
+    b.headline = "curl wants to connect to example.com".into();
+    b.destination = "example.com:443 (tcp)".into();
+    b.pending_badge = Some("+1".into());
+    b.status_line = Some("auto-answered 12 minutes ago".into());
+    b
+}
+
+#[test]
+fn pending_switch_replaces_the_view_and_the_painted_prompt() -> R {
+    let a = fixture();
+    let b = view_b();
+    let mut h = PromptHarness::open(&a, true)?;
+    let switched = h.update(|state, window, cx| {
+        let began = state.begin_switch(b.id);
+        state.on_switched(
+            b.id,
+            FetchOutcome::Found {
+                view: b.clone(),
+                pending: Some(pending_fixture()),
+            },
+            window,
+            cx,
+        );
+        began
+    })?;
+    assert!(switched, "a new target must start a switch");
+    let (id, headline) = h.cx.update(|cx| {
+        let state = h.root.read(cx);
+        (state.view().id, state.view().headline.clone())
+    });
+    assert_eq!(id, b.id);
+    assert_eq!(headline, b.headline);
+    let painted = painted_texts(&mut h.cx, h.handle, &h.page)?.join("\n");
+    assert!(
+        painted.contains(&b.headline),
+        "new headline not painted: {painted}"
+    );
+    assert!(
+        painted.contains("auto-answered 12 minutes ago"),
+        "new status not painted: {painted}"
+    );
+    assert!(painted.contains("+1"), "new badge not painted: {painted}");
+    assert!(
+        !painted.contains(&a.headline),
+        "old headline still painted: {painted}"
+    );
+    assert!(
+        !painted.contains("auto-answered 3 minutes ago"),
+        "old status still painted: {painted}"
+    );
+    let class = body_class(&mut h.cx, &h.page)?;
+    assert!(
+        class.contains("reduce-motion"),
+        "refresh dropped reduce-motion from the body class: {class}"
+    );
+    Ok(())
+}
+
+#[test]
+fn stale_or_mismatched_switch_responses_are_ignored() -> R {
+    let a = fixture();
+    let b = view_b();
+    let mut h = PromptHarness::open(&a, false)?;
+    let observed = h.update(|state, window, cx| {
+        let current = state.begin_switch(a.id);
+        let first = state.begin_switch(b.id);
+        let second = state.begin_switch(PromptId(9));
+        let duplicate = state.begin_switch(PromptId(9));
+        state.on_switched(
+            b.id,
+            FetchOutcome::Found {
+                view: b.clone(),
+                pending: None,
+            },
+            window,
+            cx,
+        );
+        let after_stale = (state.view().id, state.begin_switch(PromptId(9)));
+        state.on_switched(
+            PromptId(9),
+            FetchOutcome::Found {
+                view: a.clone(),
+                pending: None,
+            },
+            window,
+            cx,
+        );
+        (
+            current,
+            first,
+            second,
+            duplicate,
+            after_stale,
+            state.view().id,
+        )
+    })?;
+    assert_eq!(
+        observed,
+        (false, true, true, false, (a.id, false), a.id),
+        "guards and stale outcomes should follow the in-flight target"
+    );
+    Ok(())
 }
 
 #[test]

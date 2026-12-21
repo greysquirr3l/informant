@@ -22,7 +22,7 @@ use std::rc::Rc;
 use gpui::App;
 use gpui_platform::application;
 
-use super::theme::{Theme, ThemeError, ThemeMode, detect_system};
+use super::theme::{Theme, ThemeError, ThemeMode, detect_reduced_motion, detect_system};
 use crate::domain::prompt::PromptView;
 
 /// Compositor class of the prompt window.
@@ -56,16 +56,18 @@ fn show(
     view: Box<PromptView>,
     socket: &Path,
     mode: ThemeMode,
+    reduce_motion: bool,
     theme: &Theme,
     cx: &mut App,
 ) -> Result<(), PromptError> {
-    window::open(view, socket, mode, theme, cx)
+    window::open(view, socket, mode, reduce_motion, theme, cx)
 }
 
 /// Opens the prompt window for `view` and blocks until it closes.
 ///
-/// `socket` is the agent socket the window talks to. The palette starts from
-/// the environment, the same way the gallery does.
+/// `socket` is the agent socket the window talks to. The palette and the
+/// reduced-motion preference start from the environment, the same way the
+/// gallery does.
 ///
 /// # Errors
 ///
@@ -73,6 +75,7 @@ fn show(
 /// load, or no window can be opened (for example without a display).
 pub fn run_prompt(view: &PromptView, socket: &Path) -> Result<(), PromptError> {
     let mode = detect_system(|key| std::env::var(key).ok());
+    let reduce_motion = detect_reduced_motion(|key| std::env::var(key).ok());
     let theme = Theme::load(mode)?;
     let owned = view.clone();
     let failure: Rc<RefCell<Option<PromptError>>> = Rc::new(RefCell::new(None));
@@ -86,7 +89,7 @@ pub fn run_prompt(view: &PromptView, socket: &Path) -> Result<(), PromptError> {
                 }
             })
             .detach();
-            if let Err(error) = show(Box::new(owned), &socket, mode, &theme, cx) {
+            if let Err(error) = show(Box::new(owned), &socket, mode, reduce_motion, &theme, cx) {
                 *failure.borrow_mut() = Some(error);
                 cx.quit();
                 return;

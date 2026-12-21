@@ -40,6 +40,7 @@ pub(super) struct PromptWindow {
     subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
     poll_task: Option<Task<()>>,
+    switch_target: Option<PromptId>,
     sending: bool,
 }
 
@@ -101,6 +102,7 @@ impl PromptWindow {
         view: Box<PromptView>,
         socket: PathBuf,
         mode: ThemeMode,
+        reduce_motion: bool,
         theme: &Theme,
         cx: &Context<'_, Self>,
     ) -> Self {
@@ -112,12 +114,13 @@ impl PromptWindow {
             pending: Vec::new(),
             socket,
             mode,
-            reduce_motion: false,
+            reduce_motion,
             theme: *theme,
             focus: cx.focus_handle(),
             subscriptions: Vec::new(),
             tasks: Vec::new(),
             poll_task: None,
+            switch_target: None,
             sending: false,
         }
     }
@@ -234,9 +237,6 @@ impl PromptWindow {
             return;
         };
         let id = PromptId(raw);
-        if id == self.view.id {
-            return;
-        }
         self.switch_prompt(id, window, cx);
     }
 
@@ -245,7 +245,20 @@ impl PromptWindow {
         self.refresh(cx);
     }
 
+    /// Starts one switch to `id`. Returns `false` when `id` is already shown
+    /// or a request for it is still in flight, so a repeated click is a no-op.
+    pub(super) fn begin_switch(&mut self, id: PromptId) -> bool {
+        if id == self.view.id || self.switch_target == Some(id) {
+            return false;
+        }
+        self.switch_target = Some(id);
+        true
+    }
+
     fn switch_prompt(&mut self, id: PromptId, window: &Window, cx: &Context<'_, Self>) {
+        if !self.begin_switch(id) {
+            return;
+        }
         let socket = self.socket.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
             let socket_for_fetch = socket.clone();
@@ -259,16 +272,20 @@ impl PromptWindow {
         self.push_task(task);
     }
 
-    fn on_switched(
+    /// Applies the outcome of a switch fetch. A response for a target that is
+    /// no longer the in-flight one, or carrying another prompt's view, is
+    /// discarded.
+    pub(super) fn on_switched(
         &mut self,
         id: PromptId,
         outcome: FetchOutcome,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if id != self.view.id {
+        if self.switch_target != Some(id) {
             return;
         }
+        self.switch_target = None;
         match outcome {
             FetchOutcome::Found { view, pending } => {
                 if view.id != id {
@@ -400,6 +417,11 @@ impl PromptWindow {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn view(&self) -> &PromptView {
+        &self.view
+    }
+
     fn push_task(&mut self, task: Task<()>) {
         self.tasks.retain(|existing| !existing.is_ready());
         if self.tasks.len() >= MAX_TASKS {
@@ -436,15 +458,26 @@ pub(super) fn open(
     view: Box<PromptView>,
     socket: &Path,
     mode: ThemeMode,
+    reduce_motion: bool,
     theme: &Theme,
     cx: &mut App,
 ) -> Result<(), PromptError> {
     let ui = PromptUiState::initial(&view);
-    let html = view::document(&view, &ui, &[], mode, false);
+    let html = view::document(&view, &ui, &[], mode, reduce_motion);
     let page =
         HtmlDocument::new(&html, "", cx).map_err(|error| PromptError::Page(error.to_string()))?;
     let page = cx.new(|_| page);
-    let root = cx.new(|cx| PromptWindow::new(page, view, socket.to_path_buf(), mode, theme, cx));
+    let root = cx.new(|cx| {
+        PromptWindow::new(
+            page,
+            view,
+            socket.to_path_buf(),
+            mode,
+            reduce_motion,
+            theme,
+            cx,
+        )
+    });
     root.update(cx, PromptWindow::bind_handlers)
         .map_err(PromptError::Page)?;
     let title = window_title(&root.read(cx).view);
