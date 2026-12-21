@@ -31,7 +31,7 @@ This audit covers the single `informant` crate and binary. Informant is a user-s
 | F-03 | Unbounded blocklist response body and line buffer | Medium | Fixed (inherited T24, verified) | A04 |
 | F-04 | GeoIP database metadata/read race and unbounded read | Medium | Fixed (inherited T25, verified) | A04 |
 | F-05 | Rule cache growth beyond a fixed cap | Medium | Fixed (inherited T26, verified; subscribe test added) | A04 |
-| F-06 | Rules export/import path traversal, symlink following, unbounded file reads | Medium | Fixed (inherited, verified; CLI tests added) | A01 |
+| F-06 | Rules export/import path traversal, symlink following, unbounded file reads | Medium | Fixed (inherited export, T27 write hardening; CLI tests added) | A01 |
 | F-07 | Blocklist list directory redirected through symlinks | Medium | Fixed (inherited, verified) | A01 |
 | F-08 | Saving settings overwrote a malformed config and dropped `[geoip]` | Low | Fixed in T27 | A08 |
 | F-09 | gRPC socket staging bind exposes a short permission window in `/tmp` | Medium | Documented, not fixed | A01 |
@@ -132,8 +132,9 @@ or one extremely long physical line. The fetcher now:
 - reads each line through `take(MAX_LINE_BYTES)` (64 KiB) and rejects a line that fills the bound
   instead of growing a buffer with the body;
 - applies the request timeout (120 s) and connect timeout (15 s);
-- writes to a new `0o600` temporary file with `create_new(true)` and replaces `list.txt` only after a
-  successful parse, leaving the previous list intact on failure.
+- streams the download into a new `0o600` temporary file with `create_new(true)`, writes the
+  normalised entries to a second `0o644` staging file with `create_new(true)`, and renames it over
+  `list.txt` only after a successful parse, leaving the previous list intact on failure.
 
 **Tests:** `src/adapters/secondary/blocklist_fetch.rs:500`
 (`oversize_body_is_rejected_and_the_old_list_stays`), `:733`
@@ -143,14 +144,15 @@ or one extremely long physical line. The fetcher now:
 
 - **Severity:** Medium
 - **Status:** Fixed (inherited from T25; verified in T27)
-- **Location:** `src/adapters/secondary/geoip.rs:22`, `:99-142`, `:145-...`
+- **Location:** `src/adapters/secondary/geoip.rs:22`, `:99-142`, `:145-182`
 - **OWASP:** A04:2021 Insecure Design
 
 **Evidence and resolution.** The configured database path is canonicalised and must sit inside the
 allowed config/data roots or the two system GeoIP directories; symlinks and parent traversal are
 refused. The file is opened once, checked to be a regular file through the opened handle, then read
 with `file.take(MAX_DATABASE_BYTES + 1)` (64 MiB cap) so a file that grows or is swapped after a size
-check cannot make the adapter allocate without bound, and an oversize file returns a path error.
+check cannot make the adapter read more than `MAX_DATABASE_BYTES + 1` bytes, and an oversize file
+returns a path error.
 
 **Tests:** `src/adapters/secondary/geoip.rs:320`
 (`symlink_escaping_the_allowed_directory_is_refused`), `:358`
@@ -178,7 +180,7 @@ subscriber lists and history retention have their own caps in their adapters.
 ### F-06 — Rules export/import path traversal and symlink following
 
 - **Severity:** Medium
-- **Status:** Fixed (inherited; verified in T27; CLI integration tests added)
+- **Status:** Fixed (export-side checks inherited; write-path hardening added in T27; CLI integration tests added)
 - **Location:** `src/adapters/primary/cli/rules_io.rs:25-27`, `:196-205`, `:216-246`, `:249-310`;
   `src/adapters/primary/cli/commands.rs:468-548`
 - **OWASP:** A01:2021 Broken Access Control
