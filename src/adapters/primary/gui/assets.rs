@@ -14,11 +14,22 @@ pub const GALLERY_HTML: &str = include_str!("../../../../assets/html/gallery.htm
 /// Stylesheet for the detailed connection alert window.
 pub const PROMPT_CSS: &str = include_str!("../../../../assets/css/prompt.css");
 
-fn compose(extra_css: &str, body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
+/// Stylesheet for the allowed/denied activity chart, shared with the monitor.
+pub const ACTIVITY_CSS: &str = include_str!("../../../../assets/css/activity.css");
+
+/// Stylesheet for the Control Center popover window.
+pub const CONTROL_CENTER_CSS: &str = include_str!("../../../../assets/css/control-center.css");
+
+fn compose(extra_css: &[&str], body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
     let motion = if reduce_motion { " reduce-motion" } else { "" };
+    let mut extra = String::new();
+    for sheet in extra_css {
+        extra.push_str(sheet);
+        extra.push('\n');
+    }
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
-         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{extra_css}\n</style></head>\
+         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{extra}</style></head>\
          <body class=\"{}{motion}\">\n{body_html}\n</body></html>",
         mode.body_class(),
     )
@@ -33,13 +44,24 @@ fn compose(extra_css: &str, body_html: &str, mode: ThemeMode, reduce_motion: boo
 /// needs no resource loading.
 #[must_use]
 pub fn document(body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
-    compose("", body_html, mode, reduce_motion)
+    compose(&[], body_html, mode, reduce_motion)
 }
 
 /// A full document for the detailed prompt window around `body_html`.
 #[must_use]
 pub fn prompt_document(body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
-    compose(PROMPT_CSS, body_html, mode, reduce_motion)
+    compose(&[PROMPT_CSS], body_html, mode, reduce_motion)
+}
+
+/// A full document for the Control Center popover around `body_html`.
+#[must_use]
+pub fn control_center_document(body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
+    compose(
+        &[ACTIVITY_CSS, CONTROL_CENTER_CSS],
+        body_html,
+        mode,
+        reduce_motion,
+    )
 }
 
 /// The gallery as a full document.

@@ -1,0 +1,189 @@
+/*
+ * Control Center popover: quick toggles, activity chart, per-app usage bars,
+ * Recently Denied rows, stat tiles and footer links. It reuses the verified
+ * components from components.css and the chart/bar classes from activity.css;
+ * colours come from theme.css tokens only.
+ */
+
+html, body { height: 100%; overflow: hidden; }
+
+.cc {
+  height: 100%;
+  overflow-y: auto;
+  padding: 12px 12px 8px;
+  background: var(--surface);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ---- top row ---- */
+.cc-top { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
+.cc-toggle {
+  all: unset;
+  box-sizing: border-box;
+  flex: none;
+  width: 78px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 7px 4px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  transition: background-color .15s, color .15s, border-color .15s;
+}
+.cc-toggle-state { font-size: 9px; font-weight: 700; color: var(--muted); }
+.cc-toggle.is-on .cc-toggle-state { color: var(--allow); }
+.cc-toggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.cc-toggle.is-on { background: var(--allow-tint); border-color: var(--allow); color: var(--allow); }
+.cc-toggle:hover { background: color-mix(in srgb, var(--text) 12%, var(--panel)); }
+.cc-toggle.is-on:hover { background: color-mix(in srgb, var(--allow) 26%, var(--panel)); }
+.cc-toggle:disabled, .cc-toggle.is-disabled { opacity: .38; cursor: default; }
+.cc-toggle:focus-visible, .cc-profile:focus-visible, .cc-denied-row:focus-visible, .cc-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.cc-profile-wrap { flex: 1; min-width: 0; display: flex; }
+.cc-profile {
+  all: unset;
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 1px;
+  padding: 6px 12px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--hover);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color .15s;
+}
+.cc-profile:hover { background: color-mix(in srgb, var(--text) 12%, var(--panel)); }
+.cc-profile:disabled { opacity: .38; cursor: default; }
+.cc-profile-k { font-size: 10px; color: var(--muted); }
+.cc-profile-v { width: 100%; font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cc-menu { min-width: 180px; max-height: 240px; overflow-y: auto; }
+
+/* ---- activity chart ---- */
+.cc-card {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.cc-chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.cc-chart-title { font-size: 12px; font-weight: 700; white-space: nowrap; }
+.cc-span { min-width: 0; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.cc-plot { height: 108px; }
+.cc-chart .chart-axis { height: 14px; }
+.cc-note { margin: 0; font-size: 12px; color: var(--muted); }
+
+/* ---- per-app rows ---- */
+.cc-apps { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cc-app { display: flex; align-items: center; gap: 8px; min-width: 0; height: 22px; }
+.cc-app-name { flex: 0 0 104px; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; }
+.cc-bar { flex: 1; min-width: 0; height: 6px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.cc-bar-fill { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
+.cc-bar-fill.is-deny { background: var(--deny); }
+.cc-app-count { flex: none; min-width: 36px; text-align: right; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* ---- recently denied ---- */
+.cc-denied-row {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color .15s;
+}
+.cc-denied-row:hover { background: var(--hover); }
+.cc-denied-badge {
+  flex: none;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border-radius: 12px;
+  background: var(--deny);
+  color: var(--panel);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+.cc-denied-title { flex: 1; min-width: 0; font-size: 13px; font-weight: 700; }
+.cc-chev { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.cc-denied-list { display: none; flex-direction: column; gap: 6px; padding-inline-end: 8px; min-width: 0; }
+.cc-denied-list.is-open { display: flex; }
+.cc-denied-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--panel);
+  min-width: 0;
+}
+.cc-denied-text { font-size: 12px; overflow-wrap: break-word; }
+.cc-denied-actions { display: flex; gap: 6px; }
+.cc-denied-actions .btn { height: 26px; padding: 0 10px; font-size: 11px; border-radius: 8px; }
+
+/* ---- stat tiles ---- */
+.cc-tiles { display: flex; gap: 8px; min-width: 0; }
+.cc-tiles .stat { flex: 1; width: auto; min-width: 0; padding: 8px 10px; gap: 0; }
+.cc-tiles .stat .value { font-size: 18px; }
+.cc-tiles .stat .label { font-size: 11px; white-space: nowrap; overflow: hidden; }
+
+.cc-notice { margin: 0; padding: 6px 10px; border-radius: var(--radius); background: var(--deny-tint); color: var(--deny); font-size: 12px; }
+
+/* ---- footer ---- */
+.cc-foot {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  min-width: 0;
+}
+.cc-version { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.cc-links { display: flex; gap: 4px; }
+.cc-link {
+  all: unset;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+.cc-link:hover { background: var(--accent-tint); }

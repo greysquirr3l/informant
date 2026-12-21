@@ -557,6 +557,14 @@ impl AgentLauncher for ChildWindowLauncher {
         self.open_monitor()
     }
 
+    fn launch_monitor_rules(&self) -> Result<(), LaunchError> {
+        self.open_monitor_rules()
+    }
+
+    fn launch_control_center(&self) -> Result<(), LaunchError> {
+        self.open_control_center()
+    }
+
     fn close_children(&self) {
         self.shutdown();
     }

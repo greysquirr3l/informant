@@ -48,6 +48,7 @@ pub enum MonitorError {
 
 fn open(
     socket: PathBuf,
+    tab: Option<&str>,
     mode: ThemeMode,
     reduce_motion: bool,
     theme: &Theme,
@@ -59,15 +60,18 @@ fn open(
     let page = cx.new(|_| page);
     let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
     let theme = *theme;
+    let initial_tab = tab
+        .and_then(html::Tab::from_attr)
+        .unwrap_or(html::Tab::Connections);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some(APP_ID.to_owned()),
             ..Default::default()
         },
-        |window, cx| {
+        move |window, cx| {
             window.set_window_title(WINDOW_TITLE);
-            cx.new(|cx| ShellState::new(page, socket, mode, reduce_motion, &theme, cx))
+            cx.new(|cx| ShellState::new(page, socket, mode, reduce_motion, &theme, initial_tab, cx))
         },
     )
     .map(drop)
@@ -84,10 +88,22 @@ fn open(
 /// Returns [`MonitorError`] when the theme cannot be read, the document does
 /// not load, or no window can be opened (for example without a display).
 pub fn run_monitor(socket: PathBuf) -> Result<(), MonitorError> {
+    run_monitor_at(socket, None)
+}
+
+/// Opens the monitor window on `tab` (one of the transferable tab attribute
+/// names, e.g. `rules`) and blocks until it closes.
+///
+/// # Errors
+///
+/// Returns [`MonitorError`] when the theme cannot be read, the document does
+/// not load, or no window can be opened (for example without a display).
+pub fn run_monitor_at(socket: PathBuf, tab: Option<&str>) -> Result<(), MonitorError> {
     let mode = detect_system(|key| std::env::var(key).ok());
     let theme = Theme::load(mode)?;
     let reduce_motion = detect_reduced_motion(|key| std::env::var(key).ok());
     let failure: Rc<RefCell<Option<MonitorError>>> = Rc::new(RefCell::new(None));
+    let tab = tab.map(str::to_owned);
     application().run({
         let failure = Rc::clone(&failure);
         move |cx: &mut App| {
@@ -97,7 +113,7 @@ pub fn run_monitor(socket: PathBuf) -> Result<(), MonitorError> {
                 }
             })
             .detach();
-            if let Err(error) = open(socket, mode, reduce_motion, &theme, cx) {
+            if let Err(error) = open(socket, tab.as_deref(), mode, reduce_motion, &theme, cx) {
                 *failure.borrow_mut() = Some(error);
                 cx.quit();
                 return;

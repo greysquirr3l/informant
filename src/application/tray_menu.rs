@@ -98,6 +98,8 @@ pub enum ActionId {
     Resume,
     /// Open the monitor window.
     OpenMonitor,
+    /// Open the Control Center popover window.
+    OpenControlCenter,
     /// Open the prompt window.
     OpenPrompt,
     /// Allow a denied connection once.
@@ -121,6 +123,7 @@ impl fmt::Display for ActionId {
             Self::Pause(minutes) => write!(f, "pause:{minutes}"),
             Self::Resume => f.write_str("resume"),
             Self::OpenMonitor => f.write_str("open-monitor"),
+            Self::OpenControlCenter => f.write_str("open-control-center"),
             Self::OpenPrompt => f.write_str("open-prompt"),
             Self::AllowDeniedOnce(id) => write!(f, "allow-once:{id}"),
             Self::AllowDeniedAlways(id) => write!(f, "allow-always:{id}"),
@@ -152,6 +155,7 @@ impl FromStr for ActionId {
             None => match s {
                 "resume" => Ok(Self::Resume),
                 "open-monitor" => Ok(Self::OpenMonitor),
+                "open-control-center" => Ok(Self::OpenControlCenter),
                 "open-prompt" => Ok(Self::OpenPrompt),
                 "quit" => Ok(Self::Quit),
                 _ => Err(unknown()),
@@ -308,6 +312,11 @@ pub fn build_menu(state: &TrayState, now: i64) -> MenuModel {
         });
     }
     items.push(denied_submenu(&state.recently_denied, online));
+    items.push(Item::Action {
+        id: ActionId::OpenControlCenter,
+        text: "Open Control Center".to_owned(),
+        enabled: true,
+    });
     items.push(Item::Action {
         id: ActionId::OpenMonitor,
         text: "Open Monitor".to_owned(),
@@ -618,6 +627,33 @@ mod tests {
     }
 
     #[test]
+    fn menu_offers_open_control_center_before_the_monitor() -> R {
+        let model = build_menu(&TrayState::default(), NOW);
+        let (text, enabled) =
+            action(&model, &ActionId::OpenControlCenter).ok_or("no control center item")?;
+        assert_eq!(text, "Open Control Center");
+        assert!(enabled);
+        let ids: Vec<&ActionId> = model
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Action { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect();
+        let cc = ids
+            .iter()
+            .position(|id| **id == ActionId::OpenControlCenter)
+            .ok_or("missing control center")?;
+        let monitor = ids
+            .iter()
+            .position(|id| **id == ActionId::OpenMonitor)
+            .ok_or("missing monitor")?;
+        assert!(cc < monitor);
+        Ok(())
+    }
+
+    #[test]
     fn menu_ends_with_monitor_separator_quit() {
         let model = build_menu(&TrayState::default(), NOW);
         let tail: Vec<_> = model.items.iter().rev().take(3).collect();
@@ -821,6 +857,7 @@ mod tests {
             ActionId::Pause(5),
             ActionId::Resume,
             ActionId::OpenMonitor,
+            ActionId::OpenControlCenter,
             ActionId::OpenPrompt,
             ActionId::AllowDeniedOnce(u64::MAX),
             ActionId::AllowDeniedAlways(0),

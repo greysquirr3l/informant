@@ -12,16 +12,17 @@ use thiserror::Error;
 
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{
-    BlocklistsDto, ProfilesDto, Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
+    BlocklistsDto, DeniedListDto, ProfilesDto, Request, Response, RuleDto, RuleListDto,
+    SnapshotDto, code,
 };
-use crate::application::ipc_parse::Command;
+use crate::application::ipc_parse::{Command, WindowTarget};
 use crate::application::profiles::ProfileError;
 use crate::application::prompt_wire::prompt_view_to_dto;
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
 use crate::domain::prompt::{Decision, Mode, PromptId, PromptView};
 use crate::domain::rule::Rule;
-use crate::domain::value::RuleName;
+use crate::domain::value::{RuleDuration, RuleName};
 
 /// Why a command did not take effect.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -174,6 +175,27 @@ pub trait BlocklistAdmin: Sync {
     ) -> impl Future<Output = Result<(), CommandError>> + Send;
 }
 
+/// Lists recently denied connections and allows them with a rule.
+pub trait DeniedCommands: Sync {
+    /// Recently denied connections, newest first.
+    fn recently_denied(&self) -> impl Future<Output = Result<DeniedListDto, CommandError>> + Send;
+    /// Allow the denied connection `id` once or with a permanent rule.
+    fn allow_denied(
+        &self,
+        id: u64,
+        duration: RuleDuration,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Opens related windows through the agent's owned child launcher.
+pub trait WindowCommands: Sync {
+    /// Open the monitor or its Rules tab.
+    fn open_window(
+        &self,
+        target: WindowTarget,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
 /// Reads the agent's current state.
 pub trait SnapshotSource: Sync {
     /// The state a window shows on open.
@@ -213,6 +235,8 @@ pub trait Commands:
     + SnapshotSource
     + RuleListSource
     + PromptViewSource
+    + DeniedCommands
+    + WindowCommands
 {
 }
 
@@ -230,6 +254,8 @@ impl<T> Commands for T where
         + SnapshotSource
         + RuleListSource
         + PromptViewSource
+        + DeniedCommands
+        + WindowCommands
 {
 }
 
@@ -304,6 +330,14 @@ impl<C: Commands> Dispatcher<C> {
                 self.commands.set_blocklist_enabled(name, enabled).await
             }
             Command::AddBlocklist(entry) => self.commands.add_blocklist(entry).await,
+            Command::RecentlyDenied => {
+                return match self.commands.recently_denied().await {
+                    Ok(dto) => Response::RecentlyDenied(dto),
+                    Err(err) => Response::from(err),
+                };
+            }
+            Command::AllowDenied { id, duration } => self.commands.allow_denied(id, duration).await,
+            Command::OpenWindow(target) => self.commands.open_window(target).await,
         };
         result.map_or_else(Response::from, |()| Response::Ok)
     }

@@ -54,6 +54,16 @@ pub(crate) trait AgentLauncher: WindowLauncher + Send + Sync {
     /// # Errors
     /// When the child process cannot be started.
     fn launch_monitor(&self) -> Result<(), LaunchError>;
+    /// Open the monitor window on its Rules tab.
+    ///
+    /// # Errors
+    /// When the child process cannot be started.
+    fn launch_monitor_rules(&self) -> Result<(), LaunchError>;
+    /// Open the Control Center popover window.
+    ///
+    /// # Errors
+    /// When the child process cannot be started.
+    fn launch_control_center(&self) -> Result<(), LaunchError>;
     /// Kill and reap every child window still running.
     fn close_children(&self);
 }

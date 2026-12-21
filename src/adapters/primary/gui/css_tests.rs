@@ -1,7 +1,9 @@
 //! Guards over `assets/css/*.css`: reduced-motion coverage, token usage and the
 //! docs/css-techniques.md deny-list.
 
-use super::assets::{COMPONENTS_CSS, GALLERY_HTML, PROMPT_CSS, THEME_CSS};
+use super::assets::{
+    ACTIVITY_CSS, COMPONENTS_CSS, CONTROL_CENTER_CSS, GALLERY_HTML, PROMPT_CSS, THEME_CSS,
+};
 use super::rules_html::RULES_CSS;
 use super::tokens::{declarations, strip_comments};
 
@@ -102,6 +104,8 @@ fn every_keyframes_is_disabled_by_both_reduced_motion_paths() {
         ("theme.css", THEME_CSS),
         ("prompt.css", PROMPT_CSS),
         ("rules.css", RULES_CSS),
+        ("activity.css", ACTIVITY_CSS),
+        ("control-center.css", CONTROL_CENTER_CSS),
     ] {
         let css = strip_comments(css);
         let rules = parse_rules(&css);
@@ -218,11 +222,15 @@ fn every_custom_property_used_by_components_is_declared() {
     declared.push("i".to_owned());
     let prompt = strip_comments(PROMPT_CSS);
     let rules = strip_comments(RULES_CSS);
+    let activity = strip_comments(ACTIVITY_CSS);
+    let control_center = strip_comments(CONTROL_CENTER_CSS);
     for (file, css) in [
         ("components.css", &components),
         ("gallery.html", &GALLERY_HTML.to_owned()),
         ("prompt.css", &prompt),
         ("rules.css", &rules),
+        ("activity.css", &activity),
+        ("control-center.css", &control_center),
     ] {
         for used in var_uses(css) {
             assert!(
@@ -265,6 +273,8 @@ fn the_deny_list_from_css_techniques_stays_out() {
         ("gallery.html", GALLERY_HTML),
         ("prompt.css", PROMPT_CSS),
         ("rules.css", RULES_CSS),
+        ("activity.css", ACTIVITY_CSS),
+        ("control-center.css", CONTROL_CENTER_CSS),
     ] {
         let css = strip_comments(css);
         for word in banned {

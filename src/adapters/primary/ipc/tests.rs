@@ -20,19 +20,20 @@ use super::{IpcConfig, IpcHandle, MAX_CONNECTIONS, Subscribers, bind_private, se
 use crate::adapters::secondary::agent_client::AgentClient;
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{
-    BlocklistDto, BlocklistsDto, Envelope, EventDto, ProfilesDto, Request, Response, RuleDto,
-    RuleListDto, SnapshotDto, code,
+    BlocklistDto, BlocklistsDto, DeniedDto, DeniedListDto, Envelope, EventDto, ProfilesDto,
+    Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
 };
 use crate::application::ipc_commands::{
-    BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, Dispatcher, ModeCommands,
-    ProfileCommands, ProfileEditor, ProfileListSource, ProfileNetworkAdmin, PromptCommands,
-    PromptViewSource, RuleCommands, RuleListSource, SnapshotSource,
+    BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, DeniedCommands, Dispatcher,
+    ModeCommands, ProfileCommands, ProfileEditor, ProfileListSource, ProfileNetworkAdmin,
+    PromptCommands, PromptViewSource, RuleCommands, RuleListSource, SnapshotSource, WindowCommands,
 };
+use crate::application::ipc_parse::WindowTarget;
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
 use crate::domain::prompt::{Decision, Mode, PromptId};
 use crate::domain::rule::Rule;
-use crate::domain::value::RuleName;
+use crate::domain::value::{RuleDuration, RuleName};
 
 type R = Result<(), Box<dyn std::error::Error>>;
 
@@ -206,6 +207,34 @@ impl PromptViewSource for Fake {
         _id: PromptId,
     ) -> impl Future<Output = Result<crate::domain::prompt::PromptView, CommandError>> + Send {
         ready(Err(CommandError::NotFound("prompt".into())))
+    }
+}
+
+impl DeniedCommands for Fake {
+    fn recently_denied(&self) -> impl Future<Output = Result<DeniedListDto, CommandError>> + Send {
+        ready(Ok(DeniedListDto {
+            items: vec![DeniedDto {
+                id: 7,
+                label: "curl -> example.com:443".into(),
+            }],
+        }))
+    }
+
+    fn allow_denied(
+        &self,
+        _id: u64,
+        _duration: RuleDuration,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+}
+
+impl WindowCommands for Fake {
+    fn open_window(
+        &self,
+        _target: WindowTarget,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
     }
 }
 
@@ -614,5 +643,34 @@ async fn std_client_receives_pushed_events() -> R {
             Response::Event(sample_event(2))
         ]
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_center_requests_dispatch_over_ipc() -> R {
+    let h = start_default()?;
+    let mut peer = Peer::connect(&h).await?;
+    peer.send(r#"{"v":1,"id":10,"body":{"type":"recently_denied"}}"#)
+        .await?;
+    let denied = peer.next_reply().await?;
+    assert_eq!(denied.id, 10);
+    assert_eq!(
+        denied.body,
+        Response::RecentlyDenied(DeniedListDto {
+            items: vec![DeniedDto {
+                id: 7,
+                label: "curl -> example.com:443".into(),
+            }],
+        })
+    );
+    peer.send(r#"{"v":1,"id":11,"body":{"type":"allow_denied","id":7,"duration":"always"}}"#)
+        .await?;
+    assert_eq!(peer.next_reply().await?.body, Response::Ok);
+    peer.send(r#"{"v":1,"id":12,"body":{"type":"open_window","target":"rules"}}"#)
+        .await?;
+    assert_eq!(peer.next_reply().await?.body, Response::Ok);
+    peer.send(r#"{"v":1,"id":13,"body":{"type":"allow_denied","id":7,"duration":"someday"}}"#)
+        .await?;
+    assert!(is_error(&peer.next_reply().await?, code::INVALID));
     Ok(())
 }

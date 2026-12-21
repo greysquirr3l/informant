@@ -209,6 +209,20 @@ pub enum Request {
     },
     /// List every rule the daemon has loaded.
     ListRules(NoArgs),
+    /// List recently denied connections, newest first.
+    RecentlyDenied(NoArgs),
+    /// Allow a recently denied connection once or with a permanent rule.
+    AllowDenied {
+        /// Entry id from [`DeniedDto::id`].
+        id: u64,
+        /// `once` or `always`.
+        duration: String,
+    },
+    /// Open a related window through the agent's owned launcher.
+    OpenWindow {
+        /// `monitor` or `rules`.
+        target: String,
+    },
 }
 
 /// The body of a request that takes no arguments.
@@ -283,6 +297,7 @@ impl Request {
                 | Self::ListRules(_)
                 | Self::ListProfiles(_)
                 | Self::ListBlocklists(_)
+                | Self::RecentlyDenied(_)
                 | Self::PromptView { .. }
         )
     }
@@ -304,6 +319,8 @@ pub enum Response {
     Blocklists(BlocklistsDto),
     /// Reply to [`Request::ListProfiles`].
     Profiles(ProfilesDto),
+    /// Reply to [`Request::RecentlyDenied`].
+    RecentlyDenied(DeniedListDto),
     /// A live event, pushed after [`Request::SubscribeEvents`].
     Event(EventDto),
     /// The subscriber fell behind and was dropped: reconnect and re-read state.
@@ -569,6 +586,24 @@ pub struct ProfilesDto {
     pub current_network: Option<String>,
 }
 
+/// One recently denied connection in [`DeniedListDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeniedDto {
+    /// Entry id the allow commands refer to.
+    pub id: u64,
+    /// `<app> -> <host>:<port>` label produced by the agent.
+    pub label: String,
+}
+
+/// Reply body of [`Request::RecentlyDenied`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeniedListDto {
+    /// Denied entries, newest first, capped by the agent.
+    pub items: Vec<DeniedDto>,
+}
+
 /// A live connection event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventDto {
@@ -650,6 +685,20 @@ mod tests {
         assert!(!Request::list_rules().is_command());
         assert!(!Request::prompt_view(1).is_command());
         assert!(!Request::ListBlocklists(NoArgs {}).is_command());
+        assert!(!Request::RecentlyDenied(NoArgs {}).is_command());
+        assert!(
+            Request::AllowDenied {
+                id: 1,
+                duration: "once".into(),
+            }
+            .is_command()
+        );
+        assert!(
+            Request::OpenWindow {
+                target: "rules".into(),
+            }
+            .is_command()
+        );
         assert!(Request::PauseFiltering { minutes: 1 }.is_command());
         assert!(
             Request::SetBlocklistEnabled {

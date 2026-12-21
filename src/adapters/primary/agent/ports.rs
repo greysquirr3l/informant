@@ -12,13 +12,15 @@ use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::daemon_link::{ConfigAction, DaemonLink, LinkError};
 use crate::application::ingest_stats::{StatsSink, StatsSnapshot};
 use crate::application::ipc::{
-    BlocklistsDto, CountsDto, PendingDto, ProfilesDto, RuleDto, SnapshotDto,
+    BlocklistsDto, CountsDto, DeniedDto, DeniedListDto, PendingDto, ProfilesDto, RuleDto,
+    SnapshotDto,
 };
 use crate::application::ipc_commands::{
-    BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, ModeCommands, ProfileCommands,
-    ProfileEditor, ProfileListSource, ProfileNetworkAdmin, PromptCommands, PromptViewSource,
-    RuleCommands, RuleListSource, SnapshotSource,
+    BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, DeniedCommands, ModeCommands,
+    ProfileCommands, ProfileEditor, ProfileListSource, ProfileNetworkAdmin, PromptCommands,
+    PromptViewSource, RuleCommands, RuleListSource, SnapshotSource, WindowCommands,
 };
+use crate::application::ipc_parse::WindowTarget;
 use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::{AlertLevel, AlertRecord, AlertSink};
 use crate::application::record_event::NewEvent;
@@ -98,27 +100,20 @@ where
         let _ = self.inner.tray_refresh.try_send(());
     }
 
-    async fn allow_denied(&self, id: u64, duration: RuleDuration) {
+    async fn allow_denied(&self, id: u64, duration: RuleDuration) -> Result<(), CommandError> {
         let Some(connection) = self.inner.recent.connection(id) else {
-            return;
+            return Err(CommandError::NotFound(format!("denied connection {id}")));
         };
         let now = self.inner.clock.now_secs();
-        let rule = match build_rule(
+        let rule = build_rule(
             &connection,
             RuleScope::ProcessAndHost,
             Verdict::Allow,
             duration,
             now,
-        ) {
-            Ok(rule) => rule,
-            Err(error) => {
-                warn!(%error, "could not build a rule for the denied connection");
-                return;
-            }
-        };
-        if let Err(error) = self.save(rule).await {
-            warn!(%error, "could not allow the denied connection");
-        }
+        )
+        .map_err(|error| CommandError::Failed(error.to_string()))?;
+        self.save(rule).await
     }
 }
 
@@ -436,6 +431,47 @@ where
     }
 }
 
+impl<N, W> DeniedCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn recently_denied(&self) -> impl Future<Output = Result<DeniedListDto, CommandError>> + Send {
+        let items = self
+            .inner
+            .recent
+            .snapshot()
+            .into_iter()
+            .map(|item| DeniedDto {
+                id: item.id,
+                label: item.label,
+            })
+            .collect();
+        std::future::ready(Ok(DeniedListDto { items }))
+    }
+
+    async fn allow_denied(&self, id: u64, duration: RuleDuration) -> Result<(), CommandError> {
+        Self::allow_denied(self, id, duration).await
+    }
+}
+
+impl<N, W> WindowCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    fn open_window(
+        &self,
+        target: WindowTarget,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        let result = match target {
+            WindowTarget::Monitor => self.inner.launcher.launch_monitor(),
+            WindowTarget::Rules => self.inner.launcher.launch_monitor_rules(),
+        };
+        std::future::ready(result.map_err(|error| CommandError::Failed(error.to_string())))
+    }
+}
+
 impl<N, W> StatsSink for AgentCore<N, W>
 where
     N: Notifier + Send + Sync + 'static,
@@ -547,10 +583,19 @@ where
                 }
             }
             ActionId::AllowDeniedOnce(entry) => {
-                self.allow_denied(entry, RuleDuration::Once).await;
+                if let Err(error) = Self::allow_denied(self, entry, RuleDuration::Once).await {
+                    warn!(%error, "tray could not allow the denied connection");
+                }
             }
             ActionId::AllowDeniedAlways(entry) => {
-                self.allow_denied(entry, RuleDuration::Always).await;
+                if let Err(error) = Self::allow_denied(self, entry, RuleDuration::Always).await {
+                    warn!(%error, "tray could not allow the denied connection");
+                }
+            }
+            ActionId::OpenControlCenter => {
+                if let Err(error) = self.inner.launcher.launch_control_center() {
+                    warn!(%error, "could not open the control center window");
+                }
             }
             ActionId::Quit => self.inner.quit.notify_one(),
         }

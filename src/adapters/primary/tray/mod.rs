@@ -115,10 +115,12 @@ pub struct Tray {
 }
 
 impl ksni::Tray for Tray {
-    const MENU_ON_ACTIVATE: bool = true;
-
     fn id(&self) -> String {
         TRAY_ID.to_owned()
+    }
+
+    fn activate(&mut self, _x: i32, _y: i32) {
+        self.sink.send(ActionId::OpenControlCenter);
     }
 
     fn title(&self) -> String {
@@ -427,6 +429,14 @@ mod tests {
             tray.sink.send(ActionId::Quit);
         }
         assert_eq!(tray.sink.drops.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn activate_opens_the_control_center() -> R {
+        let (mut tray, mut rx) = tray(TrayState::default());
+        ksni::Tray::activate(&mut tray, 0, 0);
+        assert_eq!(rx.try_recv()?, ActionId::OpenControlCenter);
         Ok(())
     }
 

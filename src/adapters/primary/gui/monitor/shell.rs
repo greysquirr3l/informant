@@ -122,6 +122,7 @@ impl ShellState {
         mode: ThemeMode,
         reduce_motion: bool,
         theme: &Theme,
+        initial_tab: Tab,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let (country, lookup) = load_country();
@@ -171,6 +172,9 @@ impl ShellState {
         state.start_live(cx);
         state.start_initial_load(cx);
         state.render_page(cx);
+        if initial_tab != Tab::Connections {
+            state.switch_tab(initial_tab, cx);
+        }
         state
     }
 

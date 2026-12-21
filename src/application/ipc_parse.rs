@@ -18,6 +18,15 @@ use crate::domain::value::{DomainError, RuleDuration, RuleName, Verdict};
 /// Deepest `list` nesting accepted in a rule operator.
 const MAX_OPERATOR_DEPTH: usize = 4;
 
+/// A window the agent can open on behalf of a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowTarget {
+    /// The monitor's connections view.
+    Monitor,
+    /// The monitor's Rules tab.
+    Rules,
+}
+
 /// A request whose values have all been parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -88,6 +97,17 @@ pub enum Command {
     PauseFiltering(NonZeroU32),
     /// List the loaded rules.
     ListRules,
+    /// List recently denied connections.
+    RecentlyDenied,
+    /// Allow a recently denied connection.
+    AllowDenied {
+        /// Entry id.
+        id: u64,
+        /// How long the allow lasts.
+        duration: RuleDuration,
+    },
+    /// Open a related window through the agent.
+    OpenWindow(WindowTarget),
 }
 
 const fn invalid(kind: &'static str, reason: &'static str) -> DomainError {
@@ -126,6 +146,14 @@ fn parse_subscription_name(text: &str) -> Result<SubscriptionName, DomainError> 
 fn parse_profile_name(text: &str) -> Result<ProfileName, DomainError> {
     text.parse()
         .map_err(|_| invalid("profile", "not a valid profile name"))
+}
+
+fn parse_window_target(text: &str) -> Result<WindowTarget, DomainError> {
+    match text {
+        "monitor" => Ok(WindowTarget::Monitor),
+        "rules" => Ok(WindowTarget::Rules),
+        _ => Err(invalid("window", "expected monitor or rules")),
+    }
 }
 
 fn parse_operator(dto: &OperatorDto, depth: usize) -> Result<Operator, DomainError> {
@@ -282,6 +310,12 @@ impl TryFrom<Request> for Command {
                 NonZeroU32::new(minutes).ok_or_else(|| invalid("minutes", "must be at least 1"))?,
             ),
             Request::ListRules(_) => Self::ListRules,
+            Request::RecentlyDenied(_) => Self::RecentlyDenied,
+            Request::AllowDenied { id, duration } => Self::AllowDenied {
+                id,
+                duration: duration.parse::<RuleDuration>()?,
+            },
+            Request::OpenWindow { target } => Self::OpenWindow(parse_window_target(&target)?),
         })
     }
 }
@@ -412,6 +446,60 @@ mod tests {
         bad.operator.kind = "regexp".into();
         bad.operator.data = "(".into();
         assert!(Rule::try_from(&bad).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn control_center_requests_parse_at_the_boundary() -> R {
+        assert_eq!(
+            Command::try_from(Request::RecentlyDenied(crate::application::ipc::NoArgs {}))?,
+            Command::RecentlyDenied
+        );
+        assert_eq!(
+            Command::try_from(Request::AllowDenied {
+                id: 4,
+                duration: "once".into(),
+            })?,
+            Command::AllowDenied {
+                id: 4,
+                duration: RuleDuration::Once,
+            }
+        );
+        assert_eq!(
+            Command::try_from(Request::AllowDenied {
+                id: 4,
+                duration: "always".into(),
+            })?,
+            Command::AllowDenied {
+                id: 4,
+                duration: RuleDuration::Always,
+            }
+        );
+        assert!(
+            Command::try_from(Request::AllowDenied {
+                id: 4,
+                duration: "someday".into(),
+            })
+            .is_err()
+        );
+        assert_eq!(
+            Command::try_from(Request::OpenWindow {
+                target: "monitor".into(),
+            })?,
+            Command::OpenWindow(WindowTarget::Monitor)
+        );
+        assert_eq!(
+            Command::try_from(Request::OpenWindow {
+                target: "rules".into(),
+            })?,
+            Command::OpenWindow(WindowTarget::Rules)
+        );
+        assert!(
+            Command::try_from(Request::OpenWindow {
+                target: "settings".into(),
+            })
+            .is_err()
+        );
         Ok(())
     }
 }

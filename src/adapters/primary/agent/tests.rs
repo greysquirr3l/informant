@@ -111,6 +111,8 @@ impl Notifier for FakeNotifier {
 struct FakeLauncher {
     prompts: Mutex<Vec<PromptId>>,
     monitors: Mutex<u32>,
+    monitor_rules: Mutex<u32>,
+    control_centers: Mutex<u32>,
     closed: AtomicBool,
 }
 
@@ -142,6 +144,20 @@ impl WindowLauncher for FakeLauncher {
 impl AgentLauncher for FakeLauncher {
     fn launch_monitor(&self) -> Result<(), LaunchError> {
         if let Ok(mut count) = self.monitors.lock() {
+            *count = count.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn launch_monitor_rules(&self) -> Result<(), LaunchError> {
+        if let Ok(mut count) = self.monitor_rules.lock() {
+            *count = count.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn launch_control_center(&self) -> Result<(), LaunchError> {
+        if let Ok(mut count) = self.control_centers.lock() {
             *count = count.saturating_add(1);
         }
         Ok(())

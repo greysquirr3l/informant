@@ -35,13 +35,27 @@ fn command_args(id: PromptId, socket: Option<&Path>) -> Vec<OsString> {
     args
 }
 
-fn monitor_args(socket: Option<&Path>) -> Vec<OsString> {
-    let mut args = Vec::with_capacity(3);
+fn monitor_args(socket: Option<&Path>, tab: Option<&str>) -> Vec<OsString> {
+    let mut args = Vec::with_capacity(5);
     if let Some(socket) = socket {
         args.push(OsString::from("--socket"));
         args.push(socket.as_os_str().to_owned());
     }
     args.push(OsString::from("monitor"));
+    if let Some(tab) = tab {
+        args.push(OsString::from("--tab"));
+        args.push(OsString::from(tab));
+    }
+    args
+}
+
+fn control_center_args(socket: Option<&Path>) -> Vec<OsString> {
+    let mut args = Vec::with_capacity(3);
+    if let Some(socket) = socket {
+        args.push(OsString::from("--socket"));
+        args.push(socket.as_os_str().to_owned());
+    }
+    args.push(OsString::from("control-center"));
     args
 }
 
@@ -110,7 +124,25 @@ impl ChildWindowLauncher {
     /// # Errors
     /// Returns `LaunchError` when the process cannot be started.
     pub fn open_monitor(&self) -> Result<(), LaunchError> {
-        let args = monitor_args(self.socket.as_deref());
+        let args = monitor_args(self.socket.as_deref(), None);
+        self.spawn_with_args(&args)
+    }
+
+    /// Open the monitor window on its Rules tab as an owned child process.
+    ///
+    /// # Errors
+    /// Returns `LaunchError` when the process cannot be started.
+    pub fn open_monitor_rules(&self) -> Result<(), LaunchError> {
+        let args = monitor_args(self.socket.as_deref(), Some("rules"));
+        self.spawn_with_args(&args)
+    }
+
+    /// Open the Control Center popover as an owned child process.
+    ///
+    /// # Errors
+    /// Returns `LaunchError` when the process cannot be started.
+    pub fn open_control_center(&self) -> Result<(), LaunchError> {
+        let args = control_center_args(self.socket.as_deref());
         self.spawn_with_args(&args)
     }
 
@@ -169,6 +201,29 @@ mod tests {
             command_args(PromptId(2), None),
             vec![OsString::from("prompt"), OsString::from("2")]
         );
+    }
+
+    #[test]
+    fn control_center_and_rules_args_place_the_subcommand_first() {
+        assert_eq!(
+            control_center_args(Some(Path::new("/run/a.sock"))),
+            vec![
+                OsString::from("--socket"),
+                OsString::from("/run/a.sock"),
+                OsString::from("control-center"),
+            ]
+        );
+        assert_eq!(
+            monitor_args(Some(Path::new("/run/a.sock")), Some("rules")),
+            vec![
+                OsString::from("--socket"),
+                OsString::from("/run/a.sock"),
+                OsString::from("monitor"),
+                OsString::from("--tab"),
+                OsString::from("rules"),
+            ]
+        );
+        assert_eq!(monitor_args(None, None), vec![OsString::from("monitor")]);
     }
 
     #[cfg(unix)]

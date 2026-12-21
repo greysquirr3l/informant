@@ -38,6 +38,8 @@ pub enum Command {
     Agent,
     /// Open the monitor window.
     Monitor(MonitorArgs),
+    /// Open the Control Center popover window.
+    ControlCenter,
     /// Open the detailed alert for a pending prompt.
     Prompt(PromptArgs),
     /// Show what the running agent is doing.
@@ -51,12 +53,42 @@ pub enum Command {
     Pause(PauseArgs),
 }
 
+/// A monitor tab `--tab` can deep-link to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorTab {
+    /// Live connections list.
+    Connections,
+    /// Rules manager.
+    Rules,
+    /// Profiles.
+    Profiles,
+    /// Blocklist subscriptions.
+    Blocklists,
+}
+
+impl MonitorTab {
+    /// Attribute and CLI spelling of this tab.
+    #[cfg(feature = "gui")]
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Connections => "connections",
+            Self::Rules => "rules",
+            Self::Profiles => "profiles",
+            Self::Blocklists => "blocklists",
+        }
+    }
+}
+
 /// `monitor` options.
 #[derive(Debug, Args)]
 pub struct MonitorArgs {
     /// Open the component gallery instead of the monitor (development page).
     #[arg(long, hide = true)]
     pub gallery: bool,
+    /// Open the monitor on this tab.
+    #[arg(long, value_parser = parse_monitor_tab)]
+    pub tab: Option<MonitorTab>,
 }
 
 /// `prompt` options.
@@ -131,6 +163,18 @@ pub struct PauseArgs {
     pub minutes: NonZeroU32,
 }
 
+fn parse_monitor_tab(text: &str) -> Result<MonitorTab, String> {
+    match text.trim() {
+        "connections" => Ok(MonitorTab::Connections),
+        "rules" => Ok(MonitorTab::Rules),
+        "profiles" => Ok(MonitorTab::Profiles),
+        "blocklists" => Ok(MonitorTab::Blocklists),
+        other => Err(format!(
+            "expected connections, rules, profiles or blocklists, got {other:?}"
+        )),
+    }
+}
+
 fn parse_prompt_id(text: &str) -> Result<PromptId, String> {
     text.trim()
         .parse::<u64>()
@@ -170,12 +214,30 @@ mod tests {
         assert!(matches!(parse(&["agent"])?.command, Command::Agent));
         assert!(matches!(
             parse(&["monitor"])?.command,
-            Command::Monitor(MonitorArgs { gallery: false })
+            Command::Monitor(MonitorArgs {
+                gallery: false,
+                tab: None
+            })
         ));
         assert!(matches!(
             parse(&["monitor", "--gallery"])?.command,
-            Command::Monitor(MonitorArgs { gallery: true })
+            Command::Monitor(MonitorArgs {
+                gallery: true,
+                tab: None
+            })
         ));
+        assert!(matches!(
+            parse(&["monitor", "--tab", "rules"])?.command,
+            Command::Monitor(MonitorArgs {
+                gallery: false,
+                tab: Some(MonitorTab::Rules)
+            })
+        ));
+        assert!(matches!(
+            parse(&["control-center"])?.command,
+            Command::ControlCenter
+        ));
+        assert!(parse(&["monitor", "--tab", "settings"]).is_err());
         assert!(matches!(
             parse(&["prompt", "42"])?.command,
             Command::Prompt(PromptArgs { id: PromptId(42) })

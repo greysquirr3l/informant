@@ -8,9 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::application::ipc::EventDto;
 use crate::application::record_event::NewEvent;
-#[cfg(feature = "tray")]
-use crate::application::tray_menu::DeniedItem;
-use crate::application::tray_menu::RECENTLY_DENIED_CAP;
+use crate::application::tray_menu::{DeniedItem, RECENTLY_DENIED_CAP};
 use crate::domain::connection::{Connection, EventRow};
 use crate::domain::value::{Pid, Port, Uid};
 
@@ -34,7 +32,6 @@ pub(crate) struct RecentDenied {
     next_id: AtomicU64,
 }
 
-#[cfg(feature = "tray")]
 fn app_name(conn: &Connection) -> &str {
     conn.process_path
         .as_ref()
@@ -47,7 +44,6 @@ fn app_name(conn: &Connection) -> &str {
         })
 }
 
-#[cfg(feature = "tray")]
 fn denied_label(conn: &Connection) -> String {
     let host = conn
         .dst_host
@@ -82,7 +78,6 @@ impl RecentDenied {
     }
 
     /// Newest first, capped at `RECENTLY_DENIED_CAP`.
-    #[cfg(feature = "tray")]
     pub(crate) fn snapshot(&self) -> Vec<DeniedItem> {
         lock(&self.entries)
             .iter()

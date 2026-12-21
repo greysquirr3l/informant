@@ -10,6 +10,8 @@ pub mod blocklist_refresh;
 pub mod blocklist_view;
 pub mod connections_model;
 pub mod connections_vm;
+#[cfg(feature = "gui")]
+pub mod control_center;
 pub mod country_lookup;
 pub mod daemon_link;
 pub mod ingest_stats;

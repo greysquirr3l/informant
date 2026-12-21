@@ -7,6 +7,8 @@
 //! The agent owns the 250 ms flush timer and the periodic [`SqliteStore::prune`].
 
 mod activity;
+#[cfg(feature = "gui")]
+mod app_usage;
 mod migrate;
 mod reader;
 mod retention;

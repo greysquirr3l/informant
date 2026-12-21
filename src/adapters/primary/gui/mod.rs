@@ -7,6 +7,7 @@
 pub mod assets;
 pub mod blocklists;
 pub mod blocklists_html;
+pub mod control_center;
 mod error_text;
 pub mod gallery;
 pub mod monitor;
