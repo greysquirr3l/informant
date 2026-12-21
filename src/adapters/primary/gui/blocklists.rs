@@ -30,6 +30,7 @@ use crate::application::ipc::{BlocklistsDto, NoArgs, Request, Response};
 
 use super::assets::document;
 use super::blocklists_html::body as page_body;
+use super::error_text::describe_error;
 use super::gallery::APP_ID;
 use super::theme::{ThemeMode, detect_reduced_motion, detect_system};
 
@@ -173,6 +174,14 @@ fn request_once(socket: &Path, request: &Request, timeout: Duration) -> Result<R
     client.request(request).map_err(|error| error.to_string())
 }
 
+/// Status text for a `ListBlocklists` error reply, with the code shown once.
+fn load_error_status(code: &str, message: &str) -> String {
+    format!(
+        "could not load blocklists: {}",
+        describe_error(code, message)
+    )
+}
+
 fn load(socket: &Path) -> LoadOutcome {
     match request_once(socket, &Request::ListBlocklists(NoArgs {}), UI_TIMEOUT) {
         Ok(Response::Blocklists(dto)) => LoadOutcome::Loaded {
@@ -180,7 +189,7 @@ fn load(socket: &Path) -> LoadOutcome {
             status: String::new(),
         },
         Ok(Response::Error { code, message }) => {
-            LoadOutcome::Failed(format!("could not load blocklists: {code}: {message}"))
+            LoadOutcome::Failed(load_error_status(&code, &message))
         }
         Ok(other) => LoadOutcome::Failed(format!("unexpected reply: {other:?}")),
         Err(error) => LoadOutcome::Failed(format!("could not reach the agent: {error}")),
@@ -191,7 +200,7 @@ fn act(socket: &Path, action: &UiAction) -> LoadOutcome {
     let done = match request_once(socket, &action.request(), action.timeout()) {
         Ok(Response::Ok) => action.done_label(),
         Ok(Response::Error { code, message }) => {
-            return LoadOutcome::Failed(format!("{code}: {message}"));
+            return LoadOutcome::Failed(describe_error(&code, &message));
         }
         Ok(other) => return LoadOutcome::Failed(format!("unexpected reply: {other:?}")),
         Err(error) => return LoadOutcome::Failed(format!("could not reach the agent: {error}")),
@@ -594,5 +603,30 @@ mod tests {
         assert_eq!(add.timeout(), UI_TIMEOUT);
         assert_eq!(add.pending_label(), "Adding Suggested\u{2026}");
         assert_eq!(add.done_label(), "Added Suggested");
+    }
+
+    #[test]
+    fn error_status_does_not_double_the_code_prefix() {
+        let vm = BlocklistsVm {
+            rows: Vec::new(),
+            suggestions: Vec::new(),
+            summary: "0 of 0 lists, 0 total entries".into(),
+        };
+        let load_status = load_error_status("unavailable", "unavailable: daemon offline");
+        assert_eq!(
+            load_status,
+            "could not load blocklists: unavailable: daemon offline"
+        );
+        let html = page_body(&vm, &load_status);
+        assert!(html.contains("could not load blocklists: unavailable: daemon offline"));
+        assert!(!html.contains("unavailable: unavailable:"));
+        assert_eq!(html.matches("unavailable:").count(), 1);
+
+        let act_status = describe_error("unavailable", "unavailable: daemon offline");
+        assert_eq!(act_status, "unavailable: daemon offline");
+        let html = page_body(&vm, &act_status);
+        assert!(html.contains("unavailable: daemon offline"));
+        assert!(!html.contains("unavailable: unavailable:"));
+        assert_eq!(html.matches("unavailable:").count(), 1);
     }
 }

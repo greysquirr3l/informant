@@ -26,6 +26,7 @@ use crate::application::profile_view::{
 use crate::domain::profile::ProfileName;
 
 use super::assets::document;
+use super::error_text::describe_error;
 use super::profiles_html::body as page_body;
 use super::theme::{ThemeMode, detect_reduced_motion, detect_system};
 
@@ -141,18 +142,6 @@ enum LoadOutcome {
 struct ActOutcome {
     reply: Result<String, String>,
     reload: Option<Result<LoadedData, String>>,
-}
-
-/// Formats an error reply's code and message once. The agent's error
-/// message already carries the code for some variants (thiserror renders
-/// `Unavailable` as `unavailable: <reason>`), so the code is not repeated.
-fn describe_error(code: &str, message: &str) -> String {
-    let prefix = format!("{code}: ");
-    if message.starts_with(&prefix) {
-        message.to_owned()
-    } else {
-        format!("{prefix}{message}")
-    }
 }
 
 /// Why the page could not render a reply.

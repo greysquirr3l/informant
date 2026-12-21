@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod blocklists;
 pub mod blocklists_html;
+mod error_text;
 pub mod gallery;
 pub mod monitor;
 pub mod profiles;

@@ -42,6 +42,7 @@ use crate::domain::rule::Rule;
 use crate::domain::value::RuleName;
 
 use super::assets::document;
+use super::error_text::describe_error;
 use super::rules_html::body as page_body;
 use super::theme::{ThemeMode, detect_reduced_motion, detect_system};
 
@@ -240,7 +241,7 @@ fn request_once(socket: &Path, request: &Request) -> Result<Response, String> {
 fn reply_ok(socket: &Path, request: &Request) -> Result<(), String> {
     match request_once(socket, request)? {
         Response::Ok => Ok(()),
-        Response::Error { code, message } => Err(format!("{code}: {message}")),
+        Response::Error { code, message } => Err(describe_error(&code, &message)),
         other => Err(format!("unexpected reply: {other:?}")),
     }
 }
@@ -256,9 +257,17 @@ fn fetch_rules(socket: &Path) -> Result<Vec<Rule>, String> {
             }
             Ok(rules)
         }
-        Response::Error { code, message } => Err(format!("{code}: {message}")),
+        Response::Error { code, message } => Err(describe_error(&code, &message)),
         other => Err(format!("unexpected reply: {other:?}")),
     }
+}
+
+/// Prefixes a rules load error for the status line. The label already says
+/// `unavailable`, so an `unavailable: ` code carried by the error is dropped
+/// instead of repeating the prefix.
+fn rules_unavailable_status(error: &str) -> String {
+    let reason = error.strip_prefix("unavailable: ").unwrap_or(error);
+    format!("rules unavailable: {reason}")
 }
 
 /// `$XDG_STATE_HOME/informant/history.sqlite3`, else
@@ -1339,7 +1348,7 @@ impl RulesView {
                 self.selection.retain(|name| known.contains(name));
                 self.rules = rules;
             }
-            Err(error) => status = format!("rules unavailable: {error}"),
+            Err(error) => status = rules_unavailable_status(&error),
         }
         match loaded.usage {
             Ok(usage) => {
@@ -1831,5 +1840,25 @@ mod tests {
             Ok(())
         })?;
         Ok(())
+    }
+
+    #[test]
+    fn error_status_does_not_double_the_code_prefix() {
+        let error = describe_error("unavailable", "unavailable: daemon offline");
+        let status = rules_unavailable_status(&error);
+        assert_eq!(status, "rules unavailable: daemon offline");
+        let vm = RulesVm::default();
+        let page = RulesPage {
+            vm: &vm,
+            status: &status,
+            usage_note: "",
+            editor: None,
+            import: None,
+            fab_open: false,
+        };
+        let html = page_body(&page);
+        assert!(html.contains("rules unavailable: daemon offline"));
+        assert!(!html.contains("unavailable: unavailable:"));
+        assert_eq!(html.matches("unavailable:").count(), 1);
     }
 }
