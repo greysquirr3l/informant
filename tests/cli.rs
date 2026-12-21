@@ -1,5 +1,13 @@
 //! Black-box tests of the `informant` binary. Agents are fakes on temp-dir
 //! sockets; nothing here touches a real daemon or agent.
+//!
+//! Fixture directories:
+//! * `tests/fixtures/rule_files` — what opensnitchd writes on disk:
+//!   `created`/`updated` are RFC3339 strings (protocol.md §7.1). The CLI's
+//!   rule-file path uses these.
+//! * `tests/fixtures/rules` — the wire `RuleDto` shape (integer `created`, no
+//!   `updated`), used by the domain/proto conversion tests and here as the
+//!   expected `Request::SaveRule` payloads.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
@@ -10,17 +18,22 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use assert_cmd::Command;
-use informant::application::ipc::{Envelope, Request, Response, RuleDto, encode_line};
+use informant::application::ipc::{
+    CountsDto, Envelope, NoArgs, OperatorDto, Request, Response, RuleDto, RuleListDto, SnapshotDto,
+    encode_line,
+};
 
 type R = Result<(), Box<dyn std::error::Error>>;
 
-const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rules");
+const DAEMON_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rule_files");
+const WIRE_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rules");
 
 fn informant() -> Result<Command, Box<dyn std::error::Error>> {
     Ok(Command::cargo_bin("informant")?)
 }
 
-/// A tiny agent: answers every request with `Ok` and records each request.
+/// A tiny agent that answers snapshots with fixed counters, `list_rules` with
+/// a chosen reply, and everything else with `Ok`; it records each request.
 struct FakeAgent {
     stop: Arc<AtomicBool>,
     seen: Arc<Mutex<Vec<Request>>>,
@@ -30,6 +43,13 @@ struct FakeAgent {
 
 impl FakeAgent {
     fn start(dir: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with_list(dir, Response::Rules(RuleListDto::default()))
+    }
+
+    fn start_with_list(
+        dir: &Path,
+        list_reply: Response,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let socket = dir.join("agent.sock");
         let listener = UnixListener::bind(&socket)?;
         listener.set_nonblocking(true)?;
@@ -39,7 +59,7 @@ impl FakeAgent {
         let thread = thread::spawn(move || {
             while !stop2.load(Ordering::Relaxed) {
                 match listener.accept() {
-                    Ok((stream, _)) => serve(&stream, &seen2),
+                    Ok((stream, _)) => serve(&stream, &seen2, &list_reply),
                     Err(_) => thread::sleep(Duration::from_millis(5)),
                 }
             }
@@ -62,7 +82,11 @@ impl FakeAgent {
     }
 }
 
-fn serve(stream: &std::os::unix::net::UnixStream, seen: &Mutex<Vec<Request>>) {
+fn serve(
+    stream: &std::os::unix::net::UnixStream,
+    seen: &Mutex<Vec<Request>>,
+    list_reply: &Response,
+) {
     stream.set_nonblocking(false).ok();
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
     let mut reader = BufReader::new(stream);
@@ -78,12 +102,19 @@ fn serve(stream: &std::os::unix::net::UnixStream, seen: &Mutex<Vec<Request>>) {
             return;
         };
         let reply = match &envelope.body {
-            Request::Snapshot(_) => Response::Snapshot(informant::application::ipc::SnapshotDto {
+            Request::Snapshot(_) => Response::Snapshot(SnapshotDto {
                 mode: "alert".into(),
                 daemon_online: true,
-                profile: None,
+                profile: Some("home".into()),
                 pending: Vec::new(),
+                counts: CountsDto {
+                    connections: 42,
+                    allowed: 40,
+                    denied: 2,
+                },
+                rules: 7,
             }),
+            Request::ListRules(_) => list_reply.clone(),
             _ => Response::Ok,
         };
         if let Ok(mut guard) = seen.lock() {
@@ -107,6 +138,41 @@ fn saved(requests: Vec<Request>) -> Vec<RuleDto> {
         .collect();
     rules.sort_by(|a, b| a.name.cmp(&b.name));
     rules
+}
+
+/// The wire-shaped fixtures parsed as `RuleDto`: what a correct import of the
+/// daemon-shaped fixtures must put in each `Request::SaveRule`.
+fn wire_fixtures() -> Result<Vec<RuleDto>, Box<dyn std::error::Error>> {
+    let mut rules = Vec::new();
+    for entry in std::fs::read_dir(WIRE_FIXTURES)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            let bytes = std::fs::read(&path)?;
+            rules.push(serde_json::from_slice::<RuleDto>(&bytes)?);
+        }
+    }
+    rules.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(rules)
+}
+
+fn sample_rule() -> RuleDto {
+    RuleDto {
+        name: "agent-rule".into(),
+        description: String::new(),
+        enabled: true,
+        precedence: false,
+        nolog: false,
+        action: "allow".into(),
+        duration: "always".into(),
+        operator: OperatorDto {
+            kind: "simple".into(),
+            operand: "process.path".into(),
+            data: "/usr/bin/x".into(),
+            sensitive: false,
+            list: Vec::new(),
+        },
+        created: 1_700_000_000,
+    }
 }
 
 #[test]
@@ -188,6 +254,11 @@ fn status_and_mode_talk_to_the_agent() -> R {
         text.contains("connected") && text.contains("alert"),
         "{text}"
     );
+    assert!(text.contains("rules:   7"), "{text}");
+    assert!(
+        text.contains("counts:  42 connections, 40 allowed, 2 denied"),
+        "{text}"
+    );
     let json = informant()?
         .arg("--socket")
         .arg(&socket)
@@ -197,6 +268,17 @@ fn status_and_mode_talk_to_the_agent() -> R {
     assert_eq!(
         value.get("mode").and_then(serde_json::Value::as_str),
         Some("alert")
+    );
+    assert_eq!(
+        value
+            .get("counts")
+            .and_then(|c| c.get("connections"))
+            .and_then(serde_json::Value::as_u64),
+        Some(42)
+    );
+    assert_eq!(
+        value.get("rules").and_then(serde_json::Value::as_u64),
+        Some(7)
     );
     informant()?
         .arg("--socket")
@@ -219,16 +301,53 @@ fn status_and_mode_talk_to_the_agent() -> R {
 }
 
 #[test]
-fn importing_the_fixtures_saves_five_rules() -> R {
+fn monitor_and_prompt_do_not_need_xdg_runtime_dir() -> R {
+    let out = informant()?
+        .env_remove("XDG_RUNTIME_DIR")
+        .arg("monitor")
+        .output()?;
+    assert_eq!(out.status.code(), Some(3));
+    let err = String::from_utf8(out.stderr)?;
+    assert!(err.contains("not wired up"), "{err}");
+    assert!(!err.contains("XDG_RUNTIME_DIR"), "{err}");
+    let prompt = informant()?
+        .env_remove("XDG_RUNTIME_DIR")
+        .args(["prompt", "9"])
+        .output()?;
+    assert_eq!(prompt.status.code(), Some(3));
+    assert!(!String::from_utf8(prompt.stderr)?.contains("XDG_RUNTIME_DIR"));
+    let listed = informant()?
+        .env_remove("XDG_RUNTIME_DIR")
+        .args(["rules", "list", "--dir", DAEMON_FIXTURES])
+        .output()?;
+    assert!(listed.status.success());
+    Ok(())
+}
+
+#[test]
+fn gallery_is_a_hidden_flag() -> R {
+    let help = informant()?.args(["monitor", "--help"]).output()?;
+    assert!(help.status.success());
+    let text = String::from_utf8(help.stdout)?;
+    assert!(!text.contains("--gallery"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn importing_the_daemon_fixtures_saves_five_rules() -> R {
     let tmp = tempfile::tempdir()?;
     let agent = FakeAgent::start(tmp.path())?;
     informant()?
         .arg("--socket")
         .arg(&agent.socket)
-        .args(["rules", "import", FIXTURES])
+        .args(["rules", "import", DAEMON_FIXTURES])
         .assert()
         .success();
-    assert_eq!(saved(agent.finish()?).len(), 5);
+    let sent = saved(agent.finish()?);
+    assert_eq!(sent.len(), 5);
+    // The daemon-shaped files convert to exactly the wire fixtures, including
+    // `created` as unix seconds (one fixture uses a +01:00 offset).
+    assert_eq!(sent, wire_fixtures()?);
     Ok(())
 }
 
@@ -237,7 +356,7 @@ fn a_malformed_file_fails_the_run_but_not_the_others() -> R {
     let tmp = tempfile::tempdir()?;
     let rules = tmp.path().join("rules");
     std::fs::create_dir(&rules)?;
-    for entry in std::fs::read_dir(FIXTURES)? {
+    for entry in std::fs::read_dir(DAEMON_FIXTURES)? {
         let path = entry?.path();
         if let Some(name) = path.file_name() {
             std::fs::copy(&path, rules.join(name))?;
@@ -269,16 +388,30 @@ fn export_then_import_round_trips() -> R {
     informant()?
         .args(["rules", "export"])
         .arg(&exported)
-        .args(["--from", FIXTURES])
+        .args(["--from", DAEMON_FIXTURES])
         .assert()
         .success();
+    // Exported files are in the daemon's shape, not the wire shape.
+    let sample = std::fs::read(exported.join("allow-12h-simple-usr-bin-firefox.json"))?;
+    let value: serde_json::Value = serde_json::from_slice(&sample)?;
+    assert_eq!(
+        value.get("created").and_then(serde_json::Value::as_str),
+        Some("2023-11-14T22:13:20Z")
+    );
+    assert_eq!(
+        value.get("updated").and_then(serde_json::Value::as_str),
+        Some("2023-11-14T22:13:20.209804547Z")
+    );
+
     let direct = FakeAgent::start(tmp.path())?;
     informant()?
         .arg("--socket")
         .arg(&direct.socket)
-        .args(["rules", "import", FIXTURES])
+        .args(["rules", "import", DAEMON_FIXTURES])
         .assert()
         .success();
+    // `Request::SaveRule` is the CLI's rule-change payload; the agent maps it
+    // to the daemon's CHANGE_RULE notification in a later task.
     let original = saved(direct.finish()?);
 
     let tmp2 = tempfile::tempdir()?;
@@ -293,5 +426,127 @@ fn export_then_import_round_trips() -> R {
     let round = saved(again.finish()?);
     assert_eq!(original.len(), 5);
     assert_eq!(original, round);
+    assert_eq!(round, wire_fixtures()?);
+    Ok(())
+}
+
+#[test]
+fn export_requires_an_explicit_source() -> R {
+    let out = informant()?.args(["rules", "export", "/tmp/x"]).output()?;
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr)?.contains("--from"));
+    Ok(())
+}
+
+#[test]
+fn export_refuses_etc_traversal_and_symlinks() -> R {
+    let traversal = informant()?
+        .args([
+            "rules",
+            "export",
+            "/tmp/../etc/informant-test",
+            "--from",
+            DAEMON_FIXTURES,
+        ])
+        .output()?;
+    assert_eq!(traversal.status.code(), Some(1));
+    let err = String::from_utf8(traversal.stderr)?;
+    assert!(err.contains("refusing to write rules under"), "{err}");
+    assert!(!Path::new("/etc/informant-test").exists());
+
+    let tmp = tempfile::tempdir()?;
+    let link = tmp.path().join("etc-link");
+    std::os::unix::fs::symlink("/etc", &link)?;
+    let through_parent = informant()?
+        .args(["rules", "export"])
+        .arg(link.join("informant-test"))
+        .args(["--from", DAEMON_FIXTURES])
+        .output()?;
+    assert_eq!(through_parent.status.code(), Some(1));
+    let err = String::from_utf8(through_parent.stderr)?;
+    assert!(err.contains("refusing to write rules under"), "{err}");
+    assert!(!Path::new("/etc/informant-test").exists());
+
+    let at_symlink = informant()?
+        .args(["rules", "export"])
+        .arg(&link)
+        .args(["--from", DAEMON_FIXTURES])
+        .output()?;
+    assert_eq!(at_symlink.status.code(), Some(1));
+    let err = String::from_utf8(at_symlink.stderr)?;
+    assert!(err.contains("refusing to write rules under"), "{err}");
+    Ok(())
+}
+
+#[test]
+fn rules_list_reads_daemon_shaped_files_with_dir() -> R {
+    let out = informant()?
+        .args(["rules", "list", "--dir", DAEMON_FIXTURES])
+        .output()?;
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout)?;
+    assert_eq!(text.lines().count(), 5, "{text}");
+    assert!(text.contains("allow-12h-simple-www-example-com"), "{text}");
+    Ok(())
+}
+
+#[test]
+fn rules_list_asks_the_agent_when_no_dir_is_given() -> R {
+    let tmp = tempfile::tempdir()?;
+    let reply = Response::Rules(RuleListDto {
+        rules: vec![sample_rule()],
+    });
+    let agent = FakeAgent::start_with_list(tmp.path(), reply)?;
+    let out = informant()?
+        .arg("--socket")
+        .arg(&agent.socket)
+        .args(["rules", "list"])
+        .output()?;
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout)?;
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("agent-rule"), "{text}");
+    let seen = agent.finish()?;
+    assert!(seen.contains(&Request::ListRules(NoArgs {})));
+    Ok(())
+}
+
+#[test]
+fn rules_list_agent_failure_is_reported_not_printed_as_empty() -> R {
+    let tmp = tempfile::tempdir()?;
+    let reply = Response::error("unavailable", "no rule holder yet");
+    let agent = FakeAgent::start_with_list(tmp.path(), reply)?;
+    let out = informant()?
+        .arg("--socket")
+        .arg(&agent.socket)
+        .args(["rules", "list"])
+        .output()?;
+    assert_eq!(out.status.code(), Some(4));
+    let err = String::from_utf8(out.stderr)?;
+    assert!(err.contains("cannot list rules from the agent"), "{err}");
+    assert!(err.contains("no rule holder yet"), "{err}");
+    assert!(err.contains("--dir"), "{err}");
+    assert_eq!(String::from_utf8(out.stdout)?, "");
+    Ok(())
+}
+
+#[test]
+fn rules_list_without_dir_never_falls_back_to_etc() -> R {
+    let out = informant()?
+        .args(["rules", "list", "--socket", "/nonexistent/x.sock"])
+        .output()?;
+    assert_eq!(out.status.code(), Some(4));
+    let err = String::from_utf8(out.stderr)?;
+    assert!(err.contains("cannot list rules from the agent"), "{err}");
+    assert!(err.contains("--dir"), "{err}");
+    assert!(!err.contains("/etc/opensnitchd"), "{err}");
+    assert!(out.stdout.is_empty(), "{err}");
+    let no_xdg = informant()?
+        .env_remove("XDG_RUNTIME_DIR")
+        .args(["rules", "list"])
+        .output()?;
+    assert_eq!(no_xdg.status.code(), Some(4));
+    let err = String::from_utf8(no_xdg.stderr)?;
+    assert!(err.contains("--dir"), "{err}");
     Ok(())
 }

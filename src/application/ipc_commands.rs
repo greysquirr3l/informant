@@ -9,7 +9,7 @@ use std::num::NonZeroU32;
 
 use thiserror::Error;
 
-use crate::application::ipc::{Request, Response, SnapshotDto, code};
+use crate::application::ipc::{Request, Response, RuleDto, RuleListDto, SnapshotDto, code};
 use crate::application::ipc_parse::Command;
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -100,10 +100,24 @@ pub trait SnapshotSource: Sync {
     fn snapshot(&self) -> impl Future<Output = SnapshotDto> + Send;
 }
 
+/// Lists the rules the daemon has loaded.
+pub trait RuleListSource: Sync {
+    /// Every loaded rule, enabled or not, as the daemon last reported them.
+    /// Answer [`CommandError::Unavailable`] while the daemon is offline
+    /// instead of an empty list: an empty list means there really are no rules.
+    fn list_rules(&self) -> impl Future<Output = Result<Vec<RuleDto>, CommandError>> + Send;
+}
+
 /// Everything the dispatcher needs; implemented automatically for any type
 /// that implements all the narrow ports.
 pub trait Commands:
-    PromptCommands + ModeCommands + RuleCommands + ProfileCommands + BlocklistCommands + SnapshotSource
+    PromptCommands
+    + ModeCommands
+    + RuleCommands
+    + ProfileCommands
+    + BlocklistCommands
+    + SnapshotSource
+    + RuleListSource
 {
 }
 
@@ -114,6 +128,7 @@ impl<T> Commands for T where
         + ProfileCommands
         + BlocklistCommands
         + SnapshotSource
+        + RuleListSource
 {
 }
 
@@ -139,6 +154,12 @@ impl<C: Commands> Dispatcher<C> {
         };
         let result = match command {
             Command::Snapshot => return Response::Snapshot(self.commands.snapshot().await),
+            Command::ListRules => {
+                return match self.commands.list_rules().await {
+                    Ok(rules) => Response::Rules(RuleListDto { rules }),
+                    Err(err) => Response::from(err),
+                };
+            }
             Command::Subscribe => {
                 return Response::error(code::INVALID, "subscribe is not a dispatched command");
             }

@@ -5,6 +5,7 @@
 pub mod args;
 pub mod commands;
 pub mod logging;
+pub mod rule_time;
 pub mod rules_io;
 
 pub use args::Cli;

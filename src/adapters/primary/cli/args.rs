@@ -50,8 +50,8 @@ pub enum Command {
 /// `monitor` options.
 #[derive(Debug, Args)]
 pub struct MonitorArgs {
-    /// Open the component gallery instead of the monitor.
-    #[arg(long)]
+    /// Open the component gallery instead of the monitor (development page).
+    #[arg(long, hide = true)]
     pub gallery: bool,
 }
 
@@ -82,10 +82,14 @@ pub enum RulesCommand {
     Import(ImportArgs),
 }
 
-/// A rules directory to read, defaulting to the daemon's own.
+/// `rules list` options.
+///
+/// There is no default directory: `/etc/opensnitchd/rules` is root-only and
+/// the agent is the only unprivileged source of rules, so reading files
+/// requires naming the directory explicitly.
 #[derive(Debug, Args)]
 pub struct RulesDirArgs {
-    /// Rules directory to read (default: /etc/opensnitchd/rules, read only).
+    /// Read rule files from this directory instead of asking the agent.
     #[arg(long, value_name = "DIR")]
     pub dir: Option<PathBuf>,
 }
@@ -93,11 +97,11 @@ pub struct RulesDirArgs {
 /// `rules export` options.
 #[derive(Debug, Args)]
 pub struct ExportArgs {
-    /// Directory to write into; created when missing.
+    /// Directory to write `<name>.json` files into; created when missing.
     pub dest: PathBuf,
-    /// Rules directory to read (default: /etc/opensnitchd/rules, read only).
+    /// Rules directory to read (required: there is no readable default).
     #[arg(long, value_name = "DIR")]
-    pub from: Option<PathBuf>,
+    pub from: PathBuf,
 }
 
 /// `rules import` options.
@@ -181,7 +185,7 @@ mod tests {
             Command::Rules(RulesCommand::List(_))
         ));
         assert!(matches!(
-            parse(&["rules", "export", "/tmp/x"])?.command,
+            parse(&["rules", "export", "/tmp/x", "--from", "/tmp/rules"])?.command,
             Command::Rules(RulesCommand::Export(_))
         ));
         assert!(matches!(
@@ -223,6 +227,16 @@ mod tests {
         assert!(parse(&["prompt"]).is_err());
         let unknown = parse(&["bogus"]).err().ok_or("accepted")?;
         assert_eq!(unknown.kind(), ErrorKind::InvalidSubcommand);
+        Ok(())
+    }
+
+    #[test]
+    fn export_requires_an_explicit_source() -> R {
+        let missing = parse(&["rules", "export", "/tmp/x"])
+            .err()
+            .ok_or("accepted")?;
+        assert_eq!(missing.kind(), ErrorKind::MissingRequiredArgument);
+        assert!(missing.to_string().contains("--from"), "{missing}");
         Ok(())
     }
 

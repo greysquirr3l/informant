@@ -1,0 +1,12 @@
+{
+  "created": "2023-11-14T23:13:20.000000000+01:00",
+  "updated": "2023-11-14T23:15:00.123456789+01:00",
+  "name": "allow-12h-simple-www-example-com",
+  "description": "",
+  "action": "allow",
+  "duration": "12h",
+  "operator": {"type":"simple","operand":"dest.host","sensitive":false,"data":"www.example.com","list":[]},
+  "enabled": true,
+  "precedence": false,
+  "nolog": false
+}

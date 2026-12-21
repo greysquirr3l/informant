@@ -48,6 +48,8 @@ pub enum Command {
     RefreshBlocklist(SubscriptionName),
     /// Pause filtering for this many minutes.
     PauseFiltering(NonZeroU32),
+    /// List the loaded rules.
+    ListRules,
 }
 
 const fn invalid(kind: &'static str, reason: &'static str) -> DomainError {
@@ -165,6 +167,7 @@ impl TryFrom<Request> for Command {
             Request::PauseFiltering { minutes } => Self::PauseFiltering(
                 NonZeroU32::new(minutes).ok_or_else(|| invalid("minutes", "must be at least 1"))?,
             ),
+            Request::ListRules(_) => Self::ListRules,
         })
     }
 }

@@ -1,7 +1,8 @@
 //! Command handlers and the typed error the process exit code comes from.
 
+use std::fs;
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 use tracing::debug;
@@ -10,10 +11,11 @@ use crate::adapters::primary::cli::args::{
     Cli, Command, ExportArgs, ImportArgs, ModeArgs, MonitorArgs, PauseArgs, PromptArgs,
     RulesCommand, RulesDirArgs, StatusArgs,
 };
-use crate::adapters::primary::cli::rules_io::{self, DEFAULT_RULES_DIR, ListError};
+use crate::adapters::primary::cli::rules_io::{self, ListError};
 use crate::adapters::primary::ipc::socket_path;
 use crate::adapters::secondary::agent_client::{AgentClient, ClientError};
 use crate::application::ipc::{Request, Response, SnapshotDto};
+use crate::domain::rule::Rule;
 use crate::domain::tidy::rule_summary;
 
 /// Everything a command can fail with. [`CliError::exit_code`] picks the
@@ -46,6 +48,14 @@ pub enum CliError {
     /// The agent answered with something this command cannot use.
     #[error("unexpected reply from the agent")]
     UnexpectedReply,
+    /// `rules list` asked the agent, which could not serve the rule list.
+    #[error(
+        "cannot list rules from the agent ({reason}); pass --dir <DIR> to read OpenSnitch rule files directly"
+    )]
+    RulesUnavailable {
+        /// What the socket or the agent said.
+        reason: String,
+    },
     /// A rules path could not be read.
     #[error("{0}")]
     List(#[from] ListError),
@@ -55,6 +65,14 @@ pub enum CliError {
     /// The export destination is somewhere the CLI never writes.
     #[error("refusing to write rules under {}", .0.display())]
     ForbiddenDestination(PathBuf),
+    /// The export destination could not be resolved.
+    #[error("cannot use {} as an export destination: {reason}", .path.display())]
+    BadDestination {
+        /// The path the user asked for.
+        path: PathBuf,
+        /// Why it cannot be used.
+        reason: String,
+    },
     /// Some rule files could not be processed; details were printed already.
     #[error("{failed} of {total} rule files failed")]
     RulesFailed {
@@ -81,12 +99,16 @@ pub enum CliError {
 
 impl CliError {
     /// Process exit status: 1 failure, 3 not available in this build,
-    /// 4 agent not reachable. clap itself exits 2 on bad arguments.
+    /// 4 agent not reachable or unable to serve the request. clap itself
+    /// exits 2 on bad arguments.
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::NotWiredYet(_) | Self::GuiDisabled(_) => 3,
-            Self::AgentNotRunning(_) | Self::SocketDenied(_) | Self::NoRuntimeDir => 4,
+            Self::AgentNotRunning(_)
+            | Self::SocketDenied(_)
+            | Self::NoRuntimeDir
+            | Self::RulesUnavailable { .. } => 4,
             _ => 1,
         }
     }
@@ -159,24 +181,32 @@ const fn gallery() -> Result<(), CliError> {
 
 /// Run the parsed command line, writing normal output to `out`.
 ///
+/// The socket is resolved only in the arms that talk to the agent, so windows
+/// and rule-file reads work without `XDG_RUNTIME_DIR`.
+///
 /// # Errors
 /// Any [`CliError`]; the caller maps it to an exit status.
 pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
-    let socket = match cli.socket {
-        Some(path) => path,
-        None => default_socket()?,
-    };
-    match cli.command {
-        Command::Agent => run_agent(&AgentArgs { socket }),
+    let Cli { socket, command } = cli;
+    match command {
+        Command::Agent => run_agent(&AgentArgs {
+            socket: socket_or_default(socket)?,
+        }),
         Command::Monitor(args) => run_monitor(&args),
         Command::Prompt(args) => run_prompt(&args),
-        Command::Status(args) => status(&socket, &args, out),
-        Command::Rules(RulesCommand::List(args)) => rules_list(&args, out),
+        Command::Status(args) => status(&socket_or_default(socket)?, &args, out),
+        Command::Rules(RulesCommand::List(args)) => rules_list(socket, &args, out),
         Command::Rules(RulesCommand::Export(args)) => rules_export(&args, out),
-        Command::Rules(RulesCommand::Import(args)) => rules_import(&socket, &args, out),
-        Command::Mode(args) => set_mode(&socket, &args, out),
-        Command::Pause(args) => pause(&socket, &args, out),
+        Command::Rules(RulesCommand::Import(args)) => {
+            rules_import(&socket_or_default(socket)?, &args, out)
+        }
+        Command::Mode(args) => set_mode(&socket_or_default(socket)?, &args, out),
+        Command::Pause(args) => pause(&socket_or_default(socket)?, &args, out),
     }
+}
+
+fn socket_or_default(socket: Option<PathBuf>) -> Result<PathBuf, CliError> {
+    socket.map_or_else(default_socket, Ok)
 }
 
 fn default_socket() -> Result<PathBuf, CliError> {
@@ -238,6 +268,12 @@ fn write_status(snapshot: &SnapshotDto, out: &mut impl Write) -> io::Result<()> 
     if let Some(profile) = &snapshot.profile {
         writeln!(out, "profile: {profile}")?;
     }
+    writeln!(out, "rules:   {}", snapshot.rules)?;
+    writeln!(
+        out,
+        "counts:  {} connections, {} allowed, {} denied",
+        snapshot.counts.connections, snapshot.counts.allowed, snapshot.counts.denied
+    )?;
     writeln!(out, "pending: {}", snapshot.pending.len())?;
     for prompt in &snapshot.pending {
         writeln!(
@@ -279,25 +315,83 @@ fn report(message: std::fmt::Arguments<'_>) {
     writeln!(io::stderr(), "informant: {message}").ok();
 }
 
-fn rules_dir(dir: Option<&Path>) -> PathBuf {
-    dir.map_or_else(|| PathBuf::from(DEFAULT_RULES_DIR), Path::to_owned)
+/// The agent is the only unprivileged source of rules (the daemon's files are
+/// root-only), so the default path asks it. `--dir` reads files the caller
+/// explicitly points at instead.
+fn rules_list(
+    socket: Option<PathBuf>,
+    args: &RulesDirArgs,
+    out: &mut impl Write,
+) -> Result<(), CliError> {
+    match &args.dir {
+        Some(dir) => list_rule_files(dir, out),
+        None => list_rules_from_agent(socket, out),
+    }
 }
 
-/// The agent's snapshot carries no rule list, so listing and exporting read
-/// the rule files the daemon keeps on disk.
-fn rules_list(args: &RulesDirArgs, out: &mut impl Write) -> Result<(), CliError> {
-    let files = rules_io::read_rules(&rules_dir(args.dir.as_deref()))?;
+fn list_rule_files(dir: &Path, out: &mut impl Write) -> Result<(), CliError> {
+    let files = rules_io::read_rules(dir)?;
     let total = files.len();
     let mut failed = 0;
     for file in files {
         match file.outcome {
-            Ok((dto, rule)) => {
-                let state = if dto.enabled { "on " } else { "off" };
-                writeln!(out, "{state} {}  {}", rule.name, rule_summary(&rule).text)?;
+            Ok(entry) => {
+                let state = if entry.rule.enabled { "on " } else { "off" };
+                writeln!(
+                    out,
+                    "{state} {}  {}",
+                    entry.rule.name.as_str(),
+                    rule_summary(&entry.rule).text
+                )?;
             }
             Err(err) => {
                 failed += 1;
                 report(format_args!("{}: {err}", file.path.display()));
+            }
+        }
+    }
+    if failed > 0 {
+        return Err(CliError::RulesFailed { failed, total });
+    }
+    Ok(())
+}
+
+fn list_rules_from_agent(socket: Option<PathBuf>, out: &mut impl Write) -> Result<(), CliError> {
+    let unavailable = |reason: String| CliError::RulesUnavailable { reason };
+    let socket = socket_or_default(socket).map_err(|err| unavailable(err.to_string()))?;
+    let mut client = connect(&socket).map_err(|err| unavailable(err.to_string()))?;
+    let rules = match client
+        .request(&Request::list_rules())
+        .map_err(|err| unavailable(err.to_string()))?
+    {
+        Response::Rules(list) => list.rules,
+        Response::Error { code, message } => {
+            return Err(unavailable(format!(
+                "agent refused the request ({code}): {message}"
+            )));
+        }
+        _ => return Err(CliError::UnexpectedReply),
+    };
+    let total = rules.len();
+    if total == 0 {
+        writeln!(out, "no rules")?;
+        return Ok(());
+    }
+    let mut failed = 0;
+    for dto in rules {
+        match Rule::try_from(&dto) {
+            Ok(rule) => {
+                let state = if rule.enabled { "on " } else { "off" };
+                writeln!(
+                    out,
+                    "{state} {}  {}",
+                    rule.name.as_str(),
+                    rule_summary(&rule).text
+                )?;
+            }
+            Err(err) => {
+                failed += 1;
+                report(format_args!("{}: rejected: {err}", dto.name));
             }
         }
     }
@@ -308,17 +402,15 @@ fn rules_list(args: &RulesDirArgs, out: &mut impl Write) -> Result<(), CliError>
 }
 
 fn rules_export(args: &ExportArgs, out: &mut impl Write) -> Result<(), CliError> {
-    if args.dest.starts_with("/etc") {
-        return Err(CliError::ForbiddenDestination(args.dest.clone()));
-    }
-    let files = rules_io::read_rules(&rules_dir(args.from.as_deref()))?;
+    let dest = export_destination(&args.dest)?;
+    let files = rules_io::read_rules(&args.from)?;
     let total = files.len();
-    std::fs::create_dir_all(&args.dest)?;
+    fs::create_dir_all(&dest)?;
     let (mut written, mut failed) = (0_usize, 0_usize);
     for file in files {
         let result = file
             .outcome
-            .and_then(|(dto, _)| rules_io::write_rule(&args.dest, &dto));
+            .and_then(|entry| rules_io::write_rule(&dest, &entry));
         match result {
             Ok(_) => written += 1,
             Err(err) => {
@@ -327,11 +419,54 @@ fn rules_export(args: &ExportArgs, out: &mut impl Write) -> Result<(), CliError>
             }
         }
     }
-    writeln!(out, "exported {written} rules to {}", args.dest.display())?;
+    writeln!(out, "exported {written} rules to {}", dest.display())?;
     if failed > 0 {
         return Err(CliError::RulesFailed { failed, total });
     }
     Ok(())
+}
+
+/// Resolve an export destination and refuse `/etc` by path or symlink and any
+/// `..` component before anything is created.
+fn export_destination(dest: &Path) -> Result<PathBuf, CliError> {
+    let refuse = || CliError::ForbiddenDestination(dest.to_owned());
+    if dest.as_os_str().is_empty()
+        || dest
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        || dest.starts_with("/etc")
+    {
+        return Err(refuse());
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_parent = fs::canonicalize(parent).map_err(|err| CliError::BadDestination {
+        path: dest.to_owned(),
+        reason: err.to_string(),
+    })?;
+    if canonical_parent.starts_with("/etc") {
+        return Err(refuse());
+    }
+    let name = dest.file_name().ok_or_else(refuse)?;
+    let resolved = canonical_parent.join(name);
+    match fs::symlink_metadata(&resolved) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(refuse()),
+        Ok(meta) if meta.is_dir() => {
+            let canonical = fs::canonicalize(&resolved)?;
+            if canonical.starts_with("/etc") {
+                return Err(refuse());
+            }
+            Ok(canonical)
+        }
+        Ok(_) => Ok(resolved),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(resolved),
+        Err(err) => Err(CliError::BadDestination {
+            path: dest.to_owned(),
+            reason: err.to_string(),
+        }),
+    }
 }
 
 fn rules_import(socket: &Path, args: &ImportArgs, out: &mut impl Write) -> Result<(), CliError> {
@@ -341,8 +476,8 @@ fn rules_import(socket: &Path, args: &ImportArgs, out: &mut impl Write) -> Resul
     let (mut imported, mut failed) = (0_usize, 0_usize);
     for file in files {
         let shown = file.path.display();
-        let (dto, _) = match file.outcome {
-            Ok(parsed) => parsed,
+        let entry = match file.outcome {
+            Ok(entry) => entry,
             Err(err) => {
                 failed += 1;
                 report(format_args!("{shown}: {err}"));
@@ -353,7 +488,7 @@ fn rules_import(socket: &Path, args: &ImportArgs, out: &mut impl Write) -> Resul
             Some(session) => session,
             slot => slot.insert(connect(socket)?),
         };
-        match session.request(&Request::SaveRule { rule: dto })? {
+        match session.request(&Request::SaveRule { rule: entry.dto })? {
             Response::Ok => imported += 1,
             Response::Error { code, message } => {
                 failed += 1;
@@ -381,6 +516,8 @@ mod tests {
     use super::*;
 
     type R = Result<(), Box<dyn std::error::Error>>;
+
+    const DAEMON_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rule_files");
 
     fn run_args(
         args: &[&str],
@@ -418,10 +555,33 @@ mod tests {
 
     #[test]
     fn rules_list_prints_one_line_per_rule() -> R {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/rules");
-        let (out, result) = run_args(&["--socket", "/x.sock", "rules", "list", "--dir", dir])?;
+        let (out, result) = run_args(&["rules", "list", "--dir", DAEMON_FIXTURES])?;
         result?;
         assert_eq!(out.lines().count(), 5, "{out}");
+        Ok(())
+    }
+
+    #[test]
+    fn rules_list_without_dir_reports_the_agent_not_an_empty_list() -> R {
+        let (out, result) = run_args(&["--socket", "/nonexistent/x.sock", "rules", "list"])?;
+        let err = result.err().ok_or("succeeded")?;
+        assert!(matches!(err, CliError::RulesUnavailable { .. }));
+        assert_eq!(err.exit_code(), 4);
+        let text = err.to_string();
+        assert!(text.contains("--dir"), "{text}");
+        assert!(text.contains("informant agent is not running"), "{text}");
+        assert!(out.is_empty(), "{out}");
+        Ok(())
+    }
+
+    #[test]
+    fn rules_export_refuses_etc_and_parent_components() -> R {
+        for dest in ["/etc/x", "/tmp/../etc/x"] {
+            let (_, result) = run_args(&["rules", "export", dest, "--from", DAEMON_FIXTURES])?;
+            let err = result.err().ok_or("succeeded")?;
+            assert!(matches!(err, CliError::ForbiddenDestination(_)), "{dest}");
+            assert_eq!(err.exit_code(), 1);
+        }
         Ok(())
     }
 }

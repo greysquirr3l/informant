@@ -1,22 +1,24 @@
-//! Reading and writing opensnitch rule JSON files.
+//! Reading and writing `OpenSnitch` rule files.
 //!
-//! A file is parsed into a [`RuleDto`] (the shape the agent's socket takes)
-//! and then validated by converting it to a domain [`Rule`], the same
-//! conversion the agent runs, so a bad operator is reported per file before
-//! anything is sent.
+//! On disk opensnitchd keeps one rule per file in `/etc/opensnitchd/rules`,
+//! in the shape `docs/protocol.md` §7.1 documents: `created` and `updated`
+//! are RFC3339 strings and extra fields are ignored. That file shape is not
+//! the IPC contract — the socket [`RuleDto`] carries `created` as unix seconds,
+//! has no `updated`, and refuses unknown fields — so a file is parsed into
+//! [`RuleFileEntry`], which keeps the file form for export, the wire form for
+//! `Request::SaveRule`, and the domain [`Rule`] that validates both.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::application::ipc::RuleDto;
+use crate::adapters::primary::cli::rule_time::parse_unix_seconds;
+use crate::application::ipc::{OperatorDto, RuleDto};
 use crate::domain::rule::Rule;
 use crate::domain::value::DomainError;
-
-/// The daemon's rule directory. Only ever read.
-pub const DEFAULT_RULES_DIR: &str = "/etc/opensnitchd/rules";
 
 /// Largest rule file read; real rules are well under a kilobyte.
 const MAX_RULE_FILE_BYTES: u64 = 1 << 20;
@@ -35,6 +37,14 @@ pub enum RuleFileError {
     /// The text is not a rule document.
     #[error("not a valid rule file: {0}")]
     Json(#[from] serde_json::Error),
+    /// A timestamp field is not RFC3339.
+    #[error("{field} is {text:?}, expected an RFC3339 timestamp")]
+    BadTimestamp {
+        /// Which field held the bad text.
+        field: &'static str,
+        /// The rejected text.
+        text: String,
+    },
     /// The rule parsed but a value is not acceptable.
     #[error("rejected: {0}")]
     Invalid(#[from] DomainError),
@@ -51,26 +61,135 @@ pub struct ListError {
     pub source: io::Error,
 }
 
+/// A rule file as opensnitchd writes it (`docs/protocol.md` §7.1).
+///
+/// Unknown fields are ignored on purpose: the daemon may add fields a given
+/// Informant build does not know, and that must not make a rule unreadable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleFileDto {
+    /// Creation time, RFC3339.
+    pub created: String,
+    /// Last change time, RFC3339; absent in hand-written files.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub updated: String,
+    /// File-name-safe rule name.
+    pub name: String,
+    /// Free text.
+    #[serde(default)]
+    pub description: String,
+    /// `allow`, `deny` or `reject`.
+    pub action: String,
+    /// Lifetime.
+    pub duration: String,
+    /// Condition.
+    pub operator: RuleFileOperator,
+    /// Evaluated only when true.
+    pub enabled: bool,
+    /// Wins immediately when it matches.
+    #[serde(default)]
+    pub precedence: bool,
+    /// Suppress match logging.
+    #[serde(default)]
+    pub nolog: bool,
+}
+
+/// An operator in a rule file; unknown fields are ignored like the rule's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleFileOperator {
+    /// `simple`, `regexp`, `network`, `lists` or `list`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Operand in the daemon's spelling.
+    #[serde(default)]
+    pub operand: String,
+    /// Literal, pattern, CIDR or list directory.
+    #[serde(default)]
+    pub data: String,
+    /// Case-sensitive comparison.
+    #[serde(default)]
+    pub sensitive: bool,
+    /// Sub-operators of a `list`.
+    #[serde(default)]
+    pub list: Vec<Self>,
+}
+
+impl RuleFileOperator {
+    fn to_wire(&self) -> OperatorDto {
+        OperatorDto {
+            kind: self.kind.clone(),
+            operand: self.operand.clone(),
+            data: self.data.clone(),
+            sensitive: self.sensitive,
+            list: self.list.iter().map(Self::to_wire).collect(),
+        }
+    }
+}
+
+impl RuleFileDto {
+    /// Convert to the wire shape sent in `Request::SaveRule`: `created` becomes
+    /// unix seconds and `updated` is dropped (the socket has no such field).
+    ///
+    /// # Errors
+    /// Fails when `created` or `updated` is not an RFC3339 timestamp.
+    pub fn to_wire(&self) -> Result<RuleDto, RuleFileError> {
+        let created =
+            parse_unix_seconds(&self.created).map_err(|err| RuleFileError::BadTimestamp {
+                field: "created",
+                text: err.text,
+            })?;
+        if !self.updated.is_empty() {
+            parse_unix_seconds(&self.updated).map_err(|err| RuleFileError::BadTimestamp {
+                field: "updated",
+                text: err.text,
+            })?;
+        }
+        Ok(RuleDto {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            enabled: self.enabled,
+            precedence: self.precedence,
+            nolog: self.nolog,
+            action: self.action.clone(),
+            duration: self.duration.clone(),
+            operator: self.operator.to_wire(),
+            created,
+        })
+    }
+}
+
+/// One rule file in all three shapes: as read from disk, as sent over IPC,
+/// and as a validated domain rule.
+#[derive(Debug, Clone)]
+pub struct RuleFileEntry {
+    /// The file as the daemon writes it; export writes this back.
+    pub file: RuleFileDto,
+    /// The wire shape for `Request::SaveRule`.
+    pub dto: RuleDto,
+    /// The validated domain rule.
+    pub rule: Rule,
+}
+
 /// One rule file and what came of reading it.
 #[derive(Debug)]
 pub struct RuleFile {
     /// Where it came from.
     pub path: PathBuf,
-    /// The validated rule (DTO for sending, domain value for display), or why not.
-    pub outcome: Result<(RuleDto, Rule), RuleFileError>,
+    /// The validated rule, or why not.
+    pub outcome: Result<RuleFileEntry, RuleFileError>,
 }
 
 /// Parse and validate one rule document.
 ///
 /// # Errors
-/// Fails on bad JSON or a rule the domain refuses.
-pub fn parse_rule(bytes: &[u8]) -> Result<(RuleDto, Rule), RuleFileError> {
-    let dto: RuleDto = serde_json::from_slice(bytes)?;
+/// Fails on bad JSON, a bad timestamp, or a rule the domain refuses.
+pub fn parse_rule(bytes: &[u8]) -> Result<RuleFileEntry, RuleFileError> {
+    let file: RuleFileDto = serde_json::from_slice(bytes)?;
+    let dto = file.to_wire()?;
     let rule = Rule::try_from(&dto)?;
-    Ok((dto, rule))
+    Ok(RuleFileEntry { file, dto, rule })
 }
 
-fn read_rule_file(path: &Path) -> Result<(RuleDto, Rule), RuleFileError> {
+fn read_rule_file(path: &Path) -> Result<RuleFileEntry, RuleFileError> {
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_RULE_FILE_BYTES + 1)
@@ -122,15 +241,17 @@ pub fn read_rules(path: &Path) -> Result<Vec<RuleFile>, ListError> {
         .collect())
 }
 
-/// Write `dto` as `<dir>/<name>.json`, replacing an older copy. The name is
-/// a validated `RuleName`, so it is safe as a file name.
+/// Write `entry` in the daemon's file shape as `<dir>/<name>.json`, replacing
+/// an older copy. The name is a validated `RuleName`, so it is safe as a file
+/// name.
 ///
 /// # Errors
 /// Fails on I/O or serialisation errors.
-pub fn write_rule(dir: &Path, dto: &RuleDto) -> Result<PathBuf, RuleFileError> {
-    let target = dir.join(format!("{}.json", dto.name));
-    let staging = dir.join(format!(".{}.json.tmp", dto.name));
-    let mut text = serde_json::to_vec_pretty(dto)?;
+pub fn write_rule(dir: &Path, entry: &RuleFileEntry) -> Result<PathBuf, RuleFileError> {
+    let name = entry.rule.name.as_str();
+    let target = dir.join(format!("{name}.json"));
+    let staging = dir.join(format!(".{name}.json.tmp"));
+    let mut text = serde_json::to_vec_pretty(&entry.file)?;
     text.push(b'\n');
     let mut file = File::create(&staging)?;
     file.write_all(&text)?;
@@ -145,38 +266,99 @@ mod tests {
 
     type R = Result<(), Box<dyn std::error::Error>>;
 
-    const GOOD: &str = r#"{"created":1,"name":"a","action":"allow","duration":"always","enabled":true,
-        "operator":{"type":"simple","operand":"process.path","data":"/usr/bin/x"}}"#;
+    /// Real daemon shape: RFC3339 timestamps and an `updated` field.
+    const DAEMON: &str = include_str!("../../../../tests/fixtures/rule_files/process_any.json");
+    /// Wire shape: integer `created`, no `updated`. This is a `RuleDto` fixture.
+    const WIRE: &str = include_str!("../../../../tests/fixtures/rules/process_any.json");
 
     #[test]
-    fn parses_a_minimal_rule() -> R {
-        let (dto, rule) = parse_rule(GOOD.as_bytes())?;
-        assert_eq!(dto.name, "a");
-        assert_eq!(rule.name.as_str(), "a");
+    fn parses_a_daemon_shaped_file() -> R {
+        let entry = parse_rule(DAEMON.as_bytes())?;
+        assert_eq!(entry.file.name, "allow-12h-simple-usr-bin-firefox");
+        assert!(entry.file.updated.ends_with('Z'));
+        assert_eq!(entry.dto.created, 1_700_000_000);
+        assert_eq!(entry.rule.created, 1_700_000_000);
+        assert_eq!(entry.rule.name.as_str(), entry.dto.name);
         Ok(())
     }
 
     #[test]
-    fn rejects_bad_json_and_bad_operators() {
+    fn accepts_fractional_offsets_and_unknown_fields() -> R {
+        let text = DAEMON.replace(
+            r#""created": "2023-11-14T22:13:20Z""#,
+            r#""created": "2023-11-14T23:13:20.123456789+01:00", "comment": "kept by the daemon""#,
+        );
+        assert_ne!(text, DAEMON);
+        let entry = parse_rule(text.as_bytes())?;
+        assert_eq!(entry.dto.created, 1_700_000_000);
+        // Unknown fields inside the operator are ignored too.
+        let nested = text.replace(
+            r#""sensitive": false,"#,
+            r#""sensitive": false, "extra": 1,"#,
+        );
+        assert!(parse_rule(nested.as_bytes()).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn wire_shaped_fixture_is_a_rule_dto_not_a_rule_file() -> R {
+        // The socket contract still accepts its own fixtures...
+        let dto: RuleDto = serde_json::from_str(WIRE)?;
+        assert_eq!(dto.created, 1_700_000_000);
+        // ...but an integer `created` is not what the daemon writes on disk.
+        assert!(matches!(
+            parse_rule(WIRE.as_bytes()),
+            Err(RuleFileError::Json(_))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_bad_json_bad_timestamps_and_bad_operators() {
         assert!(matches!(parse_rule(b"{nope"), Err(RuleFileError::Json(_))));
-        let bad = GOOD.replace("process.path", "no.such.operand");
+        let bad_time = DAEMON.replace(
+            r#""created": "2023-11-14T22:13:20Z""#,
+            r#""created": "yesterday""#,
+        );
+        assert!(matches!(
+            parse_rule(bad_time.as_bytes()),
+            Err(RuleFileError::BadTimestamp {
+                field: "created",
+                ..
+            })
+        ));
+        let bad_updated = DAEMON.replace(
+            r#""updated": "2023-11-14T22:13:20.209804547Z""#,
+            r#""updated": "2023-11-14""#,
+        );
+        assert!(matches!(
+            parse_rule(bad_updated.as_bytes()),
+            Err(RuleFileError::BadTimestamp {
+                field: "updated",
+                ..
+            })
+        ));
+        let bad = DAEMON.replace("process.path", "no.such.operand");
         assert!(matches!(
             parse_rule(bad.as_bytes()),
             Err(RuleFileError::Invalid(_))
         ));
-        let nil = GOOD.replace(r#""data":"/usr/bin/x""#, r#""data":"""#);
+        let nil = DAEMON.replace(r#""data":"/usr/bin/firefox""#, r#""data":"""#);
+        assert_ne!(nil, DAEMON);
         assert!(parse_rule(nil.as_bytes()).is_err());
     }
 
     #[test]
     fn write_then_read_is_identity() -> R {
         let tmp = tempfile::tempdir()?;
-        let (dto, _) = parse_rule(GOOD.as_bytes())?;
-        write_rule(tmp.path(), &dto)?;
+        let entry = parse_rule(DAEMON.as_bytes())?;
+        write_rule(tmp.path(), &entry)?;
         let files = read_rules(tmp.path())?;
         assert_eq!(files.len(), 1);
-        let (back, _) = files.into_iter().next().ok_or("empty")?.outcome?;
-        assert_eq!(back, dto);
+        let back = files.into_iter().next().ok_or("empty")?.outcome?;
+        assert_eq!(back.file, entry.file);
+        assert_eq!(back.dto, entry.dto);
+        assert_eq!(back.rule, entry.rule);
         Ok(())
     }
 

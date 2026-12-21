@@ -151,6 +151,8 @@ pub enum Request {
         /// Minutes, at least one.
         minutes: u32,
     },
+    /// List every rule the daemon has loaded.
+    ListRules(NoArgs),
 }
 
 /// The body of a request that takes no arguments.
@@ -196,11 +198,20 @@ impl Request {
         Self::SubscribeEvents(NoArgs {})
     }
 
+    /// `ListRules`.
+    #[must_use]
+    pub const fn list_rules() -> Self {
+        Self::ListRules(NoArgs {})
+    }
+
     /// Whether repeating this request would change something. Only these are
     /// recorded for replay; reads always run fresh.
     #[must_use]
     pub const fn is_command(&self) -> bool {
-        !matches!(self, Self::Snapshot(_) | Self::SubscribeEvents(_))
+        !matches!(
+            self,
+            Self::Snapshot(_) | Self::SubscribeEvents(_) | Self::ListRules(_)
+        )
     }
 }
 
@@ -212,6 +223,8 @@ pub enum Response {
     Ok,
     /// Reply to [`Request::Snapshot`].
     Snapshot(SnapshotDto),
+    /// Reply to [`Request::ListRules`].
+    Rules(RuleListDto),
     /// A live event, pushed after [`Request::SubscribeEvents`].
     Event(EventDto),
     /// The subscriber fell behind and was dropped: reconnect and re-read state.
@@ -283,6 +296,30 @@ pub struct OperatorDto {
     pub list: Vec<Self>,
 }
 
+/// Every rule the agent knows, as answered to [`Request::ListRules`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RuleListDto {
+    /// Loaded rules, in the daemon's order. An empty list means the daemon
+    /// really has no rules; "cannot answer" is [`Response::Error`].
+    pub rules: Vec<RuleDto>,
+}
+
+/// Connection counters from the daemon's last `Ping`.
+///
+/// The same three numbers the tray tooltip shows (`TrayState::counts`); a
+/// later assembly task fills this from `ingest_stats::StatsSnapshot`
+/// (`accepted` becomes `allowed`, `dropped` becomes `denied`). Until then it
+/// is zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CountsDto {
+    /// Connections seen since the daemon started.
+    pub connections: u64,
+    /// Connections accepted.
+    pub allowed: u64,
+    /// Connections dropped.
+    pub denied: u64,
+}
+
 /// One open prompt in a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingDto {
@@ -307,6 +344,14 @@ pub struct SnapshotDto {
     pub profile: Option<String>,
     /// Open prompts, oldest first.
     pub pending: Vec<PendingDto>,
+    /// Connection counters; zero until the agent holds a `StatsSnapshot`
+    /// (a later assembly task). Defaulted so an older agent still parses.
+    #[serde(default)]
+    pub counts: CountsDto,
+    /// Rules loaded by the daemon, from the same `StatsSnapshot`; zero until
+    /// that holder exists.
+    #[serde(default)]
+    pub rules: u64,
 }
 
 /// A live connection event.
@@ -387,6 +432,19 @@ mod tests {
     fn only_state_changing_requests_are_commands() {
         assert!(!Request::snapshot().is_command());
         assert!(!Request::subscribe_events().is_command());
+        assert!(!Request::list_rules().is_command());
         assert!(Request::PauseFiltering { minutes: 1 }.is_command());
+    }
+
+    #[test]
+    fn rule_list_round_trips() -> R {
+        let envelope = Envelope::new(3, Response::Rules(RuleListDto::default()));
+        let mut out = Vec::new();
+        encode_line(&envelope, &mut out)?;
+        let text = String::from_utf8(out)?;
+        assert!(text.contains(r#""type":"rules""#), "{text}");
+        let back: Envelope<Response> = serde_json::from_str(&text)?;
+        assert_eq!(back, envelope);
+        Ok(())
     }
 }

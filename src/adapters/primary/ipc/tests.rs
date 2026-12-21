@@ -17,10 +17,12 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 use super::{IpcConfig, IpcHandle, MAX_CONNECTIONS, Subscribers, bind_private, serve, socket_path};
 use crate::adapters::secondary::agent_client::AgentClient;
-use crate::application::ipc::{Envelope, EventDto, Request, Response, SnapshotDto, code};
+use crate::application::ipc::{
+    Envelope, EventDto, Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
+};
 use crate::application::ipc_commands::{
     BlocklistCommands, CommandError, Dispatcher, ModeCommands, ProfileCommands, PromptCommands,
-    RuleCommands, SnapshotSource,
+    RuleCommands, RuleListSource, SnapshotSource,
 };
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -104,6 +106,12 @@ impl SnapshotSource for Fake {
             daemon_online: true,
             ..SnapshotDto::default()
         })
+    }
+}
+
+impl RuleListSource for Fake {
+    fn list_rules(&self) -> impl Future<Output = Result<Vec<RuleDto>, CommandError>> + Send {
+        ready(Ok(Vec::new()))
     }
 }
 
@@ -209,6 +217,18 @@ async fn malformed_json_gets_an_error_and_the_connection_survives() -> R {
     let reply = peer.next_reply().await?;
     assert_eq!(reply.id, 2);
     assert!(matches!(reply.body, Response::Snapshot(_)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_rules_is_dispatched_and_answered_as_a_rule_list() -> R {
+    let h = start_default()?;
+    let mut peer = Peer::connect(&h).await?;
+    peer.send(r#"{"v":1,"id":3,"body":{"type":"list_rules"}}"#)
+        .await?;
+    let reply = peer.next_reply().await?;
+    assert_eq!(reply.id, 3);
+    assert_eq!(reply.body, Response::Rules(RuleListDto::default()));
     Ok(())
 }
 
