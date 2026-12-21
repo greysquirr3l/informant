@@ -1,6 +1,7 @@
 //! Application layer: one module per use case. Port traits are declared
 //! inline in the handler that calls them; there is no separate ports module.
 
+pub mod activity_chart;
 pub mod ask_rule;
 pub mod blocklist_commands;
 pub mod blocklist_manage;

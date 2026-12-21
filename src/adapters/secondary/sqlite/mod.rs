@@ -6,6 +6,7 @@
 //! on every flush); statement caching is rusqlite's own LRU (default 16).
 //! The agent owns the 250 ms flush timer and the periodic [`SqliteStore::prune`].
 
+mod activity;
 mod migrate;
 mod reader;
 mod retention;

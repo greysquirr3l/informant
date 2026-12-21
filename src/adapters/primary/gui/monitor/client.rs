@@ -9,14 +9,26 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::secondary::agent_client::AgentClient;
 use crate::adapters::secondary::sqlite::{Mode, SqliteStore};
+use crate::application::activity_chart::{ActivityChart, ActivityData, ChartNow, Range};
 use crate::application::ipc::{Request, Response, RuleDto, SnapshotDto};
 use crate::application::query_events::{Cursor, EventFilter, QueryEvents, StoredEvent};
+use crate::application::record_event::StoreError;
 use crate::domain::rule::Rule;
 
 /// Timeout for one request/reply round trip.
 pub(super) const UI_TIMEOUT: Duration = Duration::from_secs(5);
 /// Rows fetched per history page (the keyset pager's page size).
 pub(super) const HISTORY_PAGE_SIZE: u32 = 500;
+
+/// What one activity chart read produced.
+pub(super) enum ActivityOutcome {
+    /// Chart data for the requested range and anchor instant.
+    Ready(Box<ActivityData>),
+    /// No history database exists yet (the agent has not written any events).
+    Empty,
+    /// The database could not be read.
+    Failed(String),
+}
 
 /// What one history page read produced.
 pub(super) enum HistoryOutcome {
@@ -128,6 +140,28 @@ pub(super) fn load_history(path: &Path, after: Option<Cursor>, limit: u32) -> Hi
     }
 }
 
+/// Read the activity chart window from the read-only store.
+pub(super) fn load_activity(
+    path: &Path,
+    range: Range,
+    now_nanos: i64,
+    offset_secs: i32,
+) -> ActivityOutcome {
+    if !path.exists() {
+        return ActivityOutcome::Empty;
+    }
+    let store = match SqliteStore::open(path, Mode::ReadOnly) {
+        Ok(store) => store,
+        Err(StoreError::NotMigrated) => return ActivityOutcome::Empty,
+        Err(error) => return ActivityOutcome::Failed(error.to_string()),
+    };
+    match ActivityChart::new(store).load(range, &ChartNow::fixed(now_nanos, offset_secs)) {
+        Ok(data) => ActivityOutcome::Ready(Box::new(data)),
+        Err(StoreError::NotMigrated) => ActivityOutcome::Empty,
+        Err(error) => ActivityOutcome::Failed(error.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +188,39 @@ mod tests {
             uid: Uid(1000),
             incoming: false,
         })
+    }
+
+    #[test]
+    fn missing_history_has_no_activity() -> R {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("history.sqlite3");
+        assert!(matches!(
+            load_activity(&path, Range::Hour, 1_000 * 1_000_000_000, 0),
+            ActivityOutcome::Empty
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn activity_reads_totals_from_the_history() -> R {
+        let tmp = tempfile::tempdir()?;
+        let path = tmp.path().join("history.sqlite3");
+        let now = 1_772_971_200_i64;
+        {
+            let mut store = SqliteStore::open(&path, Mode::ReadWrite)?;
+            store.record(sample_event((now - 120) * 1_000_000_000)?)?;
+            store.flush()?;
+        }
+        match load_activity(&path, Range::Hour, now * 1_000_000_000, 0) {
+            ActivityOutcome::Ready(data) => {
+                assert_eq!(data.buckets.len(), 60);
+                assert_eq!(data.totals.connections, 1);
+                assert_eq!(data.stats.first().map(|t| t.value), Some(1));
+            }
+            ActivityOutcome::Empty => return Err("expected activity data, got empty".into()),
+            ActivityOutcome::Failed(reason) => return Err(reason.into()),
+        }
+        Ok(())
     }
 
     #[test]

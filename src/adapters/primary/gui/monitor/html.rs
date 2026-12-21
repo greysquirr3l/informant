@@ -16,6 +16,7 @@ use crate::domain::value::Verdict;
 
 use super::super::assets::{COMPONENTS_CSS, THEME_CSS};
 use super::super::theme::ThemeMode;
+use super::chart;
 
 /// Stylesheet for the monitor shell (inlined after the shared sheets).
 const MONITOR_CSS: &str = include_str!("../../../../../assets/css/monitor.css");
@@ -98,6 +99,8 @@ pub(super) struct ShellRender<'a> {
     pub loading: bool,
     /// Transient error shown above the list.
     pub note: Option<&'a str>,
+    /// Activity chart state and range controls.
+    pub activity: chart::ActivityRender<'a>,
 }
 
 /// Availability shown before the shell has opened the database: the feature
@@ -128,6 +131,7 @@ pub(super) fn initial_document(mode: ThemeMode, reduce_motion: bool) -> String {
         history_more: false,
         loading: true,
         note: None,
+        activity: chart::loading_render(),
     };
     document(&view, mode, reduce_motion)
 }
@@ -136,9 +140,10 @@ pub(super) fn initial_document(mode: ThemeMode, reduce_motion: bool) -> String {
 #[must_use]
 pub(super) fn document(view: &ShellRender<'_>, mode: ThemeMode, reduce_motion: bool) -> String {
     let motion = if reduce_motion { " reduce-motion" } else { "" };
+    let activity_css = chart::CSS;
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
-         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n</style></head>\
+         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n{activity_css}\n</style></head>\
          <body class=\"{}{motion}\">\n{}</body></html>",
         mode.body_class(),
         body(view),
@@ -259,6 +264,7 @@ fn connections_main(out: &mut String, view: &ShellRender<'_>) {
     if let Some(note) = view.note {
         let _ = write!(out, "<p class=\"status-line\">{}</p>", escape(note));
     }
+    out.push_str(&chart::section(&view.activity));
     out.push_str("<div class=\"conn-list\"><gpui-view name=\"conn-list\"></gpui-view>");
     if view.loading {
         skeleton(out);
@@ -460,10 +466,6 @@ fn inspector_summary(out: &mut String, view: &ShellRender<'_>) {
             count_label(view.dropped_events)
         );
     }
-    out.push_str(
-        "<section class=\"insp-section\"><h3>Activity</h3>\
-         <p class=\"insp-note\">The activity chart arrives in T21.</p></section>",
-    );
 }
 
 fn inspector_selected(out: &mut String, view: &ShellRender<'_>, insp: &InspectorVm) {
@@ -616,14 +618,86 @@ mod tests {
         ))
     }
 
+    #[derive(Debug)]
+    struct ChartHistory {
+        samples: Vec<crate::application::activity_chart::ChartEvent>,
+        totals: crate::application::activity_chart::WindowTotals,
+    }
+
+    impl crate::application::activity_chart::ActivityHistory for ChartHistory {
+        fn samples(
+            &self,
+            _since_nanos: i64,
+            _until_nanos: i64,
+            _step_nanos: i64,
+        ) -> Result<
+            Vec<crate::application::activity_chart::ChartEvent>,
+            crate::application::record_event::StoreError,
+        > {
+            Ok(self.samples.clone())
+        }
+
+        fn totals(
+            &self,
+            _since_nanos: i64,
+            _until_nanos: i64,
+        ) -> Result<
+            crate::application::activity_chart::WindowTotals,
+            crate::application::record_event::StoreError,
+        > {
+            Ok(self.totals)
+        }
+    }
+
+    fn activity_fixture()
+    -> Result<crate::application::activity_chart::ActivityData, Box<dyn std::error::Error>> {
+        use crate::application::activity_chart::{
+            ActivityChart, ChartEvent, ChartNow, Range, WindowTotals,
+        };
+        let sec = 1_000_000_000_i64;
+        let now = 1_000_000 * sec;
+        let history = ChartHistory {
+            samples: vec![
+                ChartEvent {
+                    at_nanos: now - 900 * sec,
+                    allowed: 2,
+                    denied: 0,
+                    silent: 1,
+                },
+                ChartEvent {
+                    at_nanos: now - 600 * sec,
+                    allowed: 1,
+                    denied: 2,
+                    silent: 0,
+                },
+                ChartEvent {
+                    at_nanos: now - 60 * sec,
+                    allowed: 3,
+                    denied: 1,
+                    silent: 0,
+                },
+            ],
+            totals: WindowTotals {
+                connections: 10,
+                denied: 3,
+                dns: 2,
+                rule_hits: 4,
+            },
+        };
+        let now = ChartNow::fixed(now, 0);
+        Ok(ActivityChart::new(history).load(Range::Hour, &now)?)
+    }
+
     fn grouped_view(
         model: &ConnectionsModel,
         editing_rule: Option<&str>,
         editing_description: &str,
-    ) -> String {
+    ) -> Result<String, Box<dyn std::error::Error>> {
         let vm = model.vm();
         let inspector = model.inspector_vm();
         let country = initial_country();
+        let activity_vm =
+            crate::application::activity_chart::ActivityVm::Ready(Box::new(activity_fixture()?));
         let view = ShellRender {
             tab: Tab::Connections,
             daemon: DaemonState::Live,
@@ -637,8 +711,14 @@ mod tests {
             history_more: true,
             loading: false,
             note: None,
+            activity: chart::ActivityRender {
+                vm: &activity_vm,
+                range: crate::application::activity_chart::Range::Hour,
+                bumps: [false; 4],
+                span: Some((6, 10)),
+            },
         };
-        body(&view)
+        Ok(body(&view))
     }
 
     fn grouped_fixture() -> Result<ConnectionsModel, Box<dyn std::error::Error>> {
@@ -697,7 +777,7 @@ mod tests {
     #[test]
     fn grouped_fixture_matches_the_snapshot() -> R {
         let model = grouped_fixture()?;
-        let html = grouped_view(&model, Some("allow-curl-example-com"), "Edited note");
+        let html = grouped_view(&model, Some("allow-curl-example-com"), "Edited note")?;
         // Country grouping differs with the geoip feature, so each build
         // asserts its own golden.
         let golden_path = if cfg!(feature = "geoip") {
@@ -729,7 +809,7 @@ mod tests {
     #[test]
     fn grouped_fixture_renders_groups_chips_inspector_and_rules() -> R {
         let model = grouped_fixture()?;
-        let html = grouped_view(&model, None, "");
+        let html = grouped_view(&model, None, "")?;
         assert!(
             html.contains("data-tab=\"connections\" aria-current=\"page\""),
             "{html}"
@@ -764,6 +844,14 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("id=\"mon-summary\""), "{html}");
+        assert!(html.contains("id=\"activity\""), "{html}");
+        assert!(html.contains("class=\"bar allow\""), "chart bars painted");
+        assert!(html.contains("class=\"sel-span\""), "selected span painted");
+        assert!(
+            html.contains("id=\"stat-connections\">10<"),
+            "stat tiles painted"
+        );
+        assert!(!html.contains("arrives in T21"), "old placeholder gone");
         Ok(())
     }
 
@@ -784,6 +872,7 @@ mod tests {
             history_more: false,
             loading: true,
             note: None,
+            activity: chart::loading_render(),
         };
         let dark = document(&view, ThemeMode::Dark, true);
         assert!(dark.contains("<body class=\"theme-dark reduce-motion\">"));
@@ -811,6 +900,7 @@ mod tests {
                 history_more: false,
                 loading: false,
                 note: None,
+                activity: chart::loading_render(),
             };
             let html = body(&view);
             assert!(html.contains("mon-placeholder"), "{html}");
@@ -829,6 +919,7 @@ mod tests {
             history_more: false,
             loading: false,
             note: None,
+            activity: chart::loading_render(),
         };
         assert!(body(&view).contains("<gpui-view name=\"blocklists\"></gpui-view>"));
     }
@@ -850,6 +941,7 @@ mod tests {
             history_more: false,
             loading: false,
             note: None,
+            activity: chart::loading_render(),
         };
         let html = body(&view);
         assert!(
@@ -878,7 +970,7 @@ mod tests {
         let mut model = grouped_fixture()?;
         model.set_rules_unavailable("agent is not running".to_owned());
         model.refresh(1_000_000 * 1_000_000_000, 0);
-        let html = grouped_view(&model, None, "");
+        let html = grouped_view(&model, None, "")?;
         assert!(
             html.contains("Rules unavailable: agent is not running"),
             "{html}"

@@ -4,6 +4,7 @@
 //! Window class `io.github.greysquirr3l.informant.monitor`, title `Informant`,
 //! 1100x900 (see `docs/hyprland.md`). The window process never starts tokio.
 
+mod chart;
 mod client;
 mod html;
 mod list;

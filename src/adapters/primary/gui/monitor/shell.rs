@@ -7,6 +7,7 @@
 //! interrupted. All I/O runs on GPUI's background executor as blocking
 //! `AgentClient` and SQLite calls; this process never starts tokio.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
 
@@ -19,10 +20,15 @@ use sparklemotion::domain::ids::NodeId;
 
 use super::super::blocklists::BlocklistsView;
 use super::super::theme::{Theme, ThemeMode};
-use super::client::{self, HistoryOutcome};
+use super::chart;
+use super::client::{self, ActivityOutcome, HistoryOutcome};
 use super::html::{self, DaemonState, ShellRender, Tab};
 use super::list::ConnectionsList;
 use super::live::{LiveBatch, LiveFeed, LiveSink};
+use crate::application::activity_chart::{
+    ActivityVm, LiveEvent, Range, changed_stats, live_events, query_has_span, stat_values,
+    with_span, without_span,
+};
 use crate::application::connections_model::ConnectionsModel;
 use crate::application::connections_vm::FilterKey;
 use crate::application::connections_vm::{rule_for_event, rule_to_dto};
@@ -37,6 +43,10 @@ use crate::domain::value::{RuleDuration, Verdict};
 
 /// Most outstanding background command tasks kept at once.
 const MAX_TASKS: usize = 16;
+/// Shortest gap between two throttled live chart repaints, in nanoseconds.
+const CHART_REPAINT_NANOS: i64 = 1_000_000_000;
+/// Window after a drop during which a click is the drag's release, not a pick.
+const CHART_CLICK_GUARD_NANOS: i64 = 250_000_000;
 
 /// What a completed agent command should update on success.
 #[derive(Debug, Clone)]
@@ -47,11 +57,12 @@ enum CommandEffect {
     Rules,
 }
 
-/// The three independent results the initial background load produces.
+/// The four independent results the initial background load produces.
 struct InitialOutcome {
     snapshot: Result<SnapshotDto, String>,
     rules: Result<Vec<Rule>, String>,
     history: Option<HistoryOutcome>,
+    activity: ActivityOutcome,
 }
 
 /// The monitor window view: owns the document, model, native list and I/O.
@@ -76,6 +87,15 @@ pub(super) struct ShellState {
     note: Option<String>,
     tasks: VecDeque<Task<()>>,
     subscriptions: Vec<Subscription>,
+    activity: ActivityVm,
+    activity_range: Cell<Range>,
+    activity_span: Cell<Option<(usize, usize)>>,
+    activity_bumps: Cell<[bool; 4]>,
+    activity_last_values: Option<[u64; 4]>,
+    activity_generation: u64,
+    activity_last_repaint_nanos: Cell<i64>,
+    chart_drag: Option<(usize, usize)>,
+    chart_click_guard_nanos: i64,
 }
 
 impl std::fmt::Debug for ShellState {
@@ -130,6 +150,15 @@ impl ShellState {
             note: None,
             tasks: VecDeque::new(),
             subscriptions: Vec::new(),
+            activity: ActivityVm::Loading,
+            activity_range: Cell::new(Range::Hour),
+            activity_span: Cell::new(None),
+            activity_bumps: Cell::new([false; 4]),
+            activity_last_values: None,
+            activity_generation: 0,
+            activity_last_repaint_nanos: Cell::new(0),
+            chart_drag: None,
+            chart_click_guard_nanos: 0,
         };
         state.wire_page(cx);
         state.start_live(cx);
@@ -174,6 +203,15 @@ impl ShellState {
             note: None,
             tasks: VecDeque::new(),
             subscriptions: Vec::new(),
+            activity: ActivityVm::Loading,
+            activity_range: Cell::new(Range::Hour),
+            activity_span: Cell::new(None),
+            activity_bumps: Cell::new([false; 4]),
+            activity_last_values: None,
+            activity_generation: 0,
+            activity_last_repaint_nanos: Cell::new(0),
+            chart_drag: None,
+            chart_click_guard_nanos: 0,
         };
         state.wire_page(cx);
         state.render_page(cx);
@@ -217,6 +255,7 @@ impl ShellState {
         page.update(cx, |page, cx| -> Result<(), String> {
             bind_navigation_handlers(page, &weak, &page_weak, cx)?;
             bind_search_handlers(page, &weak, &page_weak, cx)?;
+            bind_chart_handlers(page, &weak, &page_weak, cx)?;
             bind_list_control_handlers(page, &weak, cx)?;
             bind_rule_handlers(page, &weak, &page_weak, cx)?;
             Ok(())
@@ -229,8 +268,13 @@ impl ShellState {
     }
 
     fn start_initial_load(&mut self, cx: &Context<'_, Self>) {
+        self.activity_generation = self.activity_generation.wrapping_add(1);
+        let generation = self.activity_generation;
         let socket = self.socket.clone();
         let history_path = client::default_history_path();
+        let activity_path = history_path.clone();
+        let now = client::now_nanos();
+        let offset = client::utc_offset_secs();
         let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
             let outcome = cx
                 .background_spawn(async move {
@@ -238,14 +282,20 @@ impl ShellState {
                     let rules = client::fetch_rules(&socket);
                     let history = history_path
                         .map(|path| client::load_history(&path, None, client::HISTORY_PAGE_SIZE));
+                    let activity = activity_path
+                        .as_deref()
+                        .map_or(ActivityOutcome::Empty, |path| {
+                            client::load_activity(path, Range::Hour, now, offset)
+                        });
                     InitialOutcome {
                         snapshot,
                         rules,
                         history,
+                        activity,
                     }
                 })
                 .await;
-            let _ = this.update(cx, |state, cx| state.apply_initial(outcome, cx));
+            let _ = this.update(cx, |state, cx| state.apply_initial(generation, outcome, cx));
         });
         self.keep_task(task);
     }
@@ -257,11 +307,17 @@ impl ShellState {
         self.tasks.push_back(task);
     }
 
-    fn apply_initial(&mut self, outcome: InitialOutcome, cx: &mut Context<'_, Self>) {
+    fn apply_initial(
+        &mut self,
+        generation: u64,
+        outcome: InitialOutcome,
+        cx: &mut Context<'_, Self>,
+    ) {
         let InitialOutcome {
             snapshot,
             rules,
             history,
+            activity,
         } = outcome;
         match snapshot {
             Ok(dto) => {
@@ -290,7 +346,121 @@ impl ShellState {
             }
             Some(HistoryOutcome::Empty) | None => self.history_more = false,
         }
+        if generation == self.activity_generation {
+            self.store_activity(activity);
+        }
         self.loading = false;
+        self.sync_model(cx);
+    }
+
+    fn store_activity(&mut self, outcome: ActivityOutcome) {
+        let previous = self.activity_last_values;
+        match outcome {
+            ActivityOutcome::Ready(data) => {
+                let values = stat_values(&data.stats);
+                let bumps = previous.map_or([false; 4], |before| changed_stats(&before, &values));
+                self.activity_bumps.set(bumps);
+                self.activity_last_values = Some(values);
+                self.activity = ActivityVm::Ready(data);
+                self.clamp_span();
+            }
+            ActivityOutcome::Empty => {
+                self.activity =
+                    ActivityVm::Unavailable("No history has been recorded yet.".to_owned());
+                self.activity_span.set(None);
+            }
+            ActivityOutcome::Failed(reason) => {
+                self.activity = ActivityVm::Unavailable(reason);
+                self.activity_span.set(None);
+            }
+        }
+    }
+
+    fn clamp_span(&self) {
+        let Some((first, last)) = self.activity_span.get() else {
+            return;
+        };
+        let ActivityVm::Ready(data) = &self.activity else {
+            return;
+        };
+        if data.buckets.is_empty() {
+            self.activity_span.set(None);
+            return;
+        }
+        let max = data.buckets.len().saturating_sub(1);
+        self.activity_span
+            .set(Some((first.min(max), last.min(max))));
+    }
+
+    fn load_activity(&mut self, range: Range, cx: &mut Context<'_, Self>) {
+        self.activity_generation = self.activity_generation.wrapping_add(1);
+        let generation = self.activity_generation;
+        let Some(path) = client::default_history_path() else {
+            self.activity =
+                ActivityVm::Unavailable("No history location is configured.".to_owned());
+            self.activity_span.set(None);
+            self.sync_model(cx);
+            return;
+        };
+        let now = client::now_nanos();
+        let offset = client::utc_offset_secs();
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let outcome = cx
+                .background_spawn(async move { client::load_activity(&path, range, now, offset) })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                state.apply_activity(generation, outcome, cx);
+            });
+        });
+        self.keep_task(task);
+    }
+
+    fn apply_activity(
+        &mut self,
+        generation: u64,
+        outcome: ActivityOutcome,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if generation != self.activity_generation {
+            return;
+        }
+        self.store_activity(outcome);
+        self.sync_model(cx);
+    }
+
+    fn set_activity_range(&mut self, range: Range, cx: &mut Context<'_, Self>) {
+        if self.activity_range.get() == range {
+            return;
+        }
+        self.activity_range.set(range);
+        self.activity_span.set(None);
+        self.chart_drag = None;
+        let query = without_span(self.model.read(cx).query());
+        self.model.update(cx, |model, _| model.set_query(query));
+        self.activity = ActivityVm::Loading;
+        self.sync_model(cx);
+        self.load_activity(range, cx);
+    }
+
+    fn select_bucket(&mut self, index: usize, cx: &mut Context<'_, Self>) {
+        self.apply_span(index, index, cx);
+    }
+
+    fn apply_span(&mut self, first: usize, last: usize, cx: &mut Context<'_, Self>) {
+        let selection = match &self.activity {
+            ActivityVm::Ready(data) => data.selection_vm(first, last),
+            _ => None,
+        };
+        let Some(selection) = selection else {
+            self.chart_drag = None;
+            return;
+        };
+        self.activity_span
+            .set(Some((selection.first, selection.last)));
+        let base = self.model.read(cx).query().clone();
+        let query = with_span(&base, Some(&selection));
+        self.model.update(cx, |model, _| model.set_query(query));
+        self.chart_drag = None;
         self.sync_model(cx);
     }
 
@@ -356,7 +526,27 @@ impl ShellState {
             model.refresh(now, offset);
             cx.notify();
         });
+        self.reconcile_span(cx);
         self.render_page(cx);
+    }
+
+    /// Drop the chart's span highlight when the query no longer carries its
+    /// since/until tokens (chip removed, search cleared, or a manual token).
+    fn reconcile_span(&self, cx: &App) {
+        let Some((first, last)) = self.activity_span.get() else {
+            return;
+        };
+        let ActivityVm::Ready(data) = &self.activity else {
+            self.activity_span.set(None);
+            return;
+        };
+        let Some(selection) = data.selection_vm(first, last) else {
+            self.activity_span.set(None);
+            return;
+        };
+        if !query_has_span(self.model.read(cx).query(), &selection) {
+            self.activity_span.set(None);
+        }
     }
 
     fn render_page(&self, cx: &mut Context<'_, Self>) {
@@ -367,6 +557,7 @@ impl ShellState {
             .editing
             .as_ref()
             .map_or("", |(_, description)| description.as_str());
+        let bumps = self.activity_bumps.replace([false; 4]);
         let view = ShellRender {
             tab: self.tab,
             daemon: self.daemon,
@@ -380,6 +571,12 @@ impl ShellState {
             history_more: self.history_more,
             loading: self.loading,
             note: self.note.as_deref(),
+            activity: chart::ActivityRender {
+                vm: &self.activity,
+                range: self.activity_range.get(),
+                bumps,
+                span: self.activity_span.get(),
+            },
         };
         let html = html::document(&view, self.mode, self.reduce_motion);
         let page = self.page.clone();
@@ -405,6 +602,91 @@ impl ShellState {
             tracing::debug!(%error, "could not update the monitor summary");
         }
         cx.notify();
+    }
+
+    /// Fold a live batch into the chart buckets in memory and patch the stat
+    /// tiles in place. A 50 ms batch never re-reads history; the document is
+    /// only replaced at most once a second and never while a field is focused.
+    fn ingest_live_activity(
+        &mut self,
+        live: &[LiveEvent],
+        now_nanos: i64,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let bumps = {
+            let ActivityVm::Ready(data) = &mut self.activity else {
+                return;
+            };
+            if !data.ingest_live(live, now_nanos) {
+                return;
+            }
+            let values = stat_values(&data.stats);
+            let previous = self.activity_last_values.unwrap_or(values);
+            self.activity_last_values = Some(values);
+            changed_stats(&previous, &values)
+        };
+        let elapsed = now_nanos.saturating_sub(self.activity_last_repaint_nanos.get());
+        if elapsed >= CHART_REPAINT_NANOS && !self.typing_in_page(cx) {
+            self.activity_last_repaint_nanos.set(now_nanos);
+            self.activity_bumps.set(bumps);
+            self.render_page(cx);
+        } else {
+            self.update_stat_tiles(cx, bumps);
+        }
+        self.activity_bumps.set([false; 4]);
+        let range = self.activity_range.get();
+        let reanchor = match &self.activity {
+            ActivityVm::Ready(data) => {
+                now_nanos.saturating_sub(data.now_nanos) >= range.reanchor_nanos()
+            }
+            _ => false,
+        };
+        if reanchor {
+            self.load_activity(range, cx);
+        }
+    }
+
+    /// Patch the stat tile text in place and bump the changed values.
+    fn update_stat_tiles(&self, cx: &mut Context<'_, Self>, bumps: [bool; 4]) {
+        let ActivityVm::Ready(data) = &self.activity else {
+            return;
+        };
+        let tiles = data.stats.clone();
+        let page = self.page.clone();
+        let handle = page.read(cx).handle();
+        for (index, tile) in tiles.iter().enumerate() {
+            let selector = format!("#stat-{}", tile.key);
+            let node = match handle.query_selector(cx, &selector) {
+                Ok(Some(node)) => node,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::debug!(%error, "stat tile lookup failed");
+                    continue;
+                }
+            };
+            if let Err(error) = handle.update(cx, |doc| doc.set_text(node, &tile.value_label)) {
+                tracing::debug!(%error, "could not update the stat tile");
+                continue;
+            }
+            if bumps.get(index).copied().unwrap_or(false)
+                && let Err(error) = handle.restart_class(node, "bump", cx)
+            {
+                tracing::debug!(%error, "could not restart the stat bump");
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether a text field in the page has focus (full repaints would blur it).
+    fn typing_in_page(&self, cx: &App) -> bool {
+        let Some(node) = self.page.read(cx).focused(cx) else {
+            return false;
+        };
+        let handle = self.page.read(cx).handle();
+        handle.read(cx, |doc| {
+            doc.matches(node, "input").unwrap_or(false)
+                || doc.matches(node, "textarea").unwrap_or(false)
+        })
     }
 
     fn switch_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
@@ -699,12 +981,14 @@ impl LiveSink for ShellState {
         if !batch.events.is_empty() {
             let now = client::now_nanos();
             let offset = client::utc_offset_secs();
+            let live = live_events(&batch.events);
             self.model.update(cx, |model, cx| {
                 model.ingest_live(batch.events);
                 model.refresh(now, offset);
                 cx.notify();
             });
             self.update_summary(cx);
+            self.ingest_live_activity(&live, now, cx);
         }
         if redraw {
             self.render_page(cx);
@@ -826,6 +1110,112 @@ fn bind_search_handlers(
                 if let Some(by) = by {
                     let _ = weak.update(cx, |state, cx| state.set_group_by(by, cx));
                 }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn bind_chart_handlers(
+    page: &mut HtmlDocument,
+    weak: &WeakEntity<ShellState>,
+    page_weak: &WeakEntity<HtmlDocument>,
+    cx: &mut Context<'_, HtmlDocument>,
+) -> Result<(), String> {
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            "label.range-opt",
+            move |event, _window, cx| {
+                let range = dom_attr(cx, &page_weak, event.current_target, "data-range")
+                    .and_then(|text| Range::from_attr(&text));
+                if let Some(range) = range {
+                    let _ = weak.update(cx, |state, cx| state.set_activity_range(range, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            ".chart-hit",
+            move |event, _window, cx| {
+                let index = dom_attr(cx, &page_weak, event.current_target, "data-index")
+                    .and_then(|text| text.parse::<usize>().ok());
+                if let Some(index) = index {
+                    let _ = weak.update(cx, |state, cx| {
+                        let now = client::now_nanos();
+                        if now <= state.chart_click_guard_nanos {
+                            state.chart_click_guard_nanos = 0;
+                            return;
+                        }
+                        state.select_bucket(index, cx);
+                    });
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_drag_start(
+            ".chart-hit",
+            move |event, _window, cx| {
+                let index = dom_attr(cx, &page_weak, event.current_target, "data-index")
+                    .and_then(|text| text.parse::<usize>().ok());
+                if let Some(index) = index {
+                    let _ = weak.update(cx, |state, _| {
+                        state.chart_click_guard_nanos = 0;
+                        state.chart_drag = Some((index, index));
+                    });
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_drag_over(
+            ".chart-hit",
+            move |event, _window, cx| {
+                let index = dom_attr(cx, &page_weak, event.current_target, "data-index")
+                    .and_then(|text| text.parse::<usize>().ok());
+                if let Some(index) = index {
+                    let _ = weak.update(cx, |state, _| {
+                        if let Some((start, _)) = state.chart_drag {
+                            state.chart_drag = Some((start, index));
+                        }
+                    });
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_drop(
+            ".chart-hit",
+            move |event, _window, cx| {
+                let index = dom_attr(cx, &page_weak, event.current_target, "data-index")
+                    .and_then(|text| text.parse::<usize>().ok());
+                let _ = weak.update(cx, |state, cx| {
+                    let span = state.chart_drag.take().map_or_else(
+                        || index.map(|target| (target, target)),
+                        |(start, over)| Some((start, index.unwrap_or(over))),
+                    );
+                    if let Some((first, last)) = span {
+                        state.chart_click_guard_nanos =
+                            client::now_nanos().saturating_add(CHART_CLICK_GUARD_NANOS);
+                        state.apply_span(first, last, cx);
+                    }
+                });
             },
             cx,
         )
@@ -1157,6 +1547,202 @@ mod tests {
         assert!(
             max_index >= 40_000,
             "expected the window near row 40,000, got max {max_index}"
+        );
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct ChartHistory {
+        samples: Vec<crate::application::activity_chart::ChartEvent>,
+        totals: crate::application::activity_chart::WindowTotals,
+    }
+
+    impl crate::application::activity_chart::ActivityHistory for ChartHistory {
+        fn samples(
+            &self,
+            _since_nanos: i64,
+            _until_nanos: i64,
+            _step_nanos: i64,
+        ) -> Result<
+            Vec<crate::application::activity_chart::ChartEvent>,
+            crate::application::record_event::StoreError,
+        > {
+            Ok(self.samples.clone())
+        }
+
+        fn totals(
+            &self,
+            _since_nanos: i64,
+            _until_nanos: i64,
+        ) -> Result<
+            crate::application::activity_chart::WindowTotals,
+            crate::application::record_event::StoreError,
+        > {
+            Ok(self.totals)
+        }
+    }
+
+    const CHART_NOON: i64 = 1_772_971_200;
+    const CHART_SEC: i64 = 1_000_000_000;
+
+    fn ready_activity()
+    -> Result<crate::application::activity_chart::ActivityData, Box<dyn std::error::Error>> {
+        use crate::application::activity_chart::{
+            ActivityChart, ChartEvent, ChartNow, Range, WindowTotals,
+        };
+        let now = CHART_NOON * CHART_SEC;
+        let history = ChartHistory {
+            samples: vec![
+                ChartEvent {
+                    at_nanos: now - 30 * 60 * CHART_SEC,
+                    allowed: 4,
+                    denied: 1,
+                    silent: 0,
+                },
+                ChartEvent {
+                    at_nanos: now - 5 * 60 * CHART_SEC,
+                    allowed: 1,
+                    denied: 0,
+                    silent: 0,
+                },
+            ],
+            totals: WindowTotals {
+                connections: 6,
+                denied: 1,
+                dns: 0,
+                rule_hits: 0,
+            },
+        };
+        let chart_now = ChartNow::fixed(now, 0);
+        Ok(ActivityChart::new(history).load(Range::Hour, &chart_now)?)
+    }
+
+    fn open_empty_shell(
+        cx: &mut TestAppContext,
+    ) -> Result<(Entity<Harness>, &mut VisualTestContext), Box<dyn std::error::Error>> {
+        let model = cx.update(|cx| cx.new(|_| ConnectionsModel::new()));
+        let theme = Theme::load(ThemeMode::Dark)?;
+        let page = cx.update(
+            |cx| -> Result<Entity<HtmlDocument>, Box<dyn std::error::Error>> {
+                let doc = HtmlDocument::new("<!doctype html><html><body></body></html>", "", cx)?;
+                Ok(cx.new(|_| doc))
+            },
+        )?;
+        let (harness, vcx) = cx.add_window_view(move |_, cx| Harness {
+            state: cx.new(|cx| {
+                ShellState::new_detached(model, page, ThemeMode::Dark, false, &theme, cx)
+            }),
+        });
+        Ok((harness, vcx))
+    }
+
+    fn tile_text(
+        vcx: &mut VisualTestContext,
+        page: &Entity<HtmlDocument>,
+        selector: &str,
+    ) -> Option<String> {
+        let page = page.clone();
+        let selector = selector.to_owned();
+        vcx.update(|_window, cx| {
+            let handle = page.read(cx).handle();
+            let node = handle.query_selector(cx, &selector).ok().flatten()?;
+            handle.read(cx, |doc| doc.text_content(node).ok())
+        })
+    }
+
+    #[test]
+    fn chart_span_replaces_tokens_and_never_duplicates() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell(&mut cx)?;
+        let state = vcx.read(|cx| harness.read(cx).state.clone());
+        let model = vcx.read(|cx| state.read(cx).model.clone());
+        let data = ready_activity()?;
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.store_activity(ActivityOutcome::Ready(Box::new(data)));
+                state.apply_span(5, 10, cx);
+            });
+        });
+        let first = vcx.read(|cx| model.read(cx).query().to_string());
+        assert_eq!(first.matches("since:").count(), 1, "{first}");
+        assert_eq!(first.matches("until:").count(), 1, "{first}");
+        assert_eq!(
+            vcx.read(|cx| state.read(cx).activity_span.get()),
+            Some((5, 10))
+        );
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| state.apply_span(10, 5, cx));
+        });
+        let second = vcx.read(|cx| model.read(cx).query().to_string());
+        assert_eq!(
+            first, second,
+            "selecting the same span twice changes nothing"
+        );
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| state.apply_span(20, 25, cx));
+        });
+        let third = vcx.read(|cx| model.read(cx).query().to_string());
+        assert_ne!(first, third);
+        assert_eq!(third.matches("since:").count(), 1, "{third}");
+        assert_eq!(third.matches("until:").count(), 1, "{third}");
+        assert_eq!(
+            vcx.read(|cx| state.read(cx).activity_span.get()),
+            Some((20, 25))
+        );
+        vcx.update(|_window, cx| {
+            state.update(cx, ShellState::clear_search);
+        });
+        assert_eq!(vcx.read(|cx| model.read(cx).query().to_string()), "");
+        assert_eq!(vcx.read(|cx| state.read(cx).activity_span.get()), None);
+        Ok(())
+    }
+
+    #[test]
+    fn live_batch_patches_stat_tiles_in_place() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell(&mut cx)?;
+        let state = vcx.read(|cx| harness.read(cx).state.clone());
+        let page = vcx.read(|cx| state.read(cx).page.clone());
+        let data = ready_activity()?;
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.store_activity(ActivityOutcome::Ready(Box::new(data)));
+                state.sync_model(cx);
+            });
+        });
+        assert_eq!(
+            tile_text(vcx, &page, "#stat-connections").as_deref(),
+            Some("6")
+        );
+        let now = CHART_NOON * CHART_SEC;
+        let later = now + 30 * CHART_SEC;
+        let live = [LiveEvent {
+            at_nanos: later,
+            verdict: Verdict::Allow,
+            decided_by: DecidedBy::Rule,
+            port: 443,
+            has_rule: true,
+        }];
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state
+                    .activity_last_repaint_nanos
+                    .set(later.saturating_sub(1_000_000));
+                state.ingest_live_activity(&live, later, cx);
+            });
+        });
+        assert_eq!(
+            tile_text(vcx, &page, "#stat-connections").as_deref(),
+            Some("7"),
+            "the tile text was patched in place"
+        );
+        assert_eq!(
+            tile_text(vcx, &page, "#stat-rule-hits").as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            vcx.read(|cx| state.read(cx).activity_bumps.get()),
+            [false; 4]
         );
         Ok(())
     }
