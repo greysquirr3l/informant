@@ -20,8 +20,9 @@ use sparklemotion::adapters::primary::document::{DocumentHandle, HtmlDocument};
 use sparklemotion::domain::ids::NodeId;
 
 use crate::adapters::secondary::agent_client::AgentClient;
-use crate::application::blocklist_view::{BlocklistsVm, build};
+use crate::application::blocklist_view::{BlocklistsVm, build, default_refresh};
 use crate::application::ipc::{BlocklistsDto, NoArgs, Request, Response};
+use crate::application::settings::DEFAULT_BLOCKLIST_REFRESH;
 
 use super::assets::document;
 use super::blocklists_html::body as page_body;
@@ -68,7 +69,7 @@ impl UiAction {
                 name: name.clone(),
                 url: url.clone(),
                 kind: kind.clone(),
-                refresh: refresh.clone(),
+                refresh: Some(refresh.clone()),
             },
         }
     }
@@ -112,10 +113,11 @@ struct ActionAttrs {
     url: Option<String>,
     kind: Option<String>,
     refresh: Option<String>,
+    select_id: Option<String>,
 }
 
 impl ActionAttrs {
-    fn into_action(self) -> Option<UiAction> {
+    fn into_action(self, selected_refresh: Option<&str>) -> Option<UiAction> {
         match self.action.as_deref()? {
             "toggle" => {
                 let name = self.name?;
@@ -127,12 +129,15 @@ impl ActionAttrs {
                 Some(UiAction::Toggle { name, enabled })
             }
             "refresh" => Some(UiAction::Refresh { name: self.name? }),
-            "add" => Some(UiAction::Add {
-                name: self.name?,
-                url: self.url?,
-                kind: self.kind?,
-                refresh: self.refresh?,
-            }),
+            "add" => {
+                let refresh = selected_refresh.map(ToOwned::to_owned).or(self.refresh)?;
+                Some(UiAction::Add {
+                    name: self.name?,
+                    url: self.url?,
+                    kind: self.kind?,
+                    refresh,
+                })
+            }
             _ => None,
         }
     }
@@ -140,7 +145,11 @@ impl ActionAttrs {
 
 /// What one background round trip produced.
 enum LoadOutcome {
-    Loaded { dto: BlocklistsDto, status: String },
+    Loaded {
+        dto: BlocklistsDto,
+        default_refresh: &'static str,
+        status: String,
+    },
     Failed(String),
 }
 
@@ -158,6 +167,15 @@ fn request_once(socket: &Path, request: &Request, timeout: Duration) -> Result<R
     client.request(request).map_err(|error| error.to_string())
 }
 
+/// The cadence new subscriptions start on, from the agent's live settings.
+/// Falls back to the built-in default when the snapshot cannot be read.
+fn snapshot_cadence(socket: &Path) -> &'static str {
+    match request_once(socket, &Request::snapshot(), UI_TIMEOUT) {
+        Ok(Response::Snapshot(snapshot)) => default_refresh(&snapshot.settings),
+        _ => DEFAULT_BLOCKLIST_REFRESH.as_str(),
+    }
+}
+
 /// Status text for a `ListBlocklists` error reply, with the code shown once.
 fn load_error_status(code: &str, message: &str) -> String {
     format!(
@@ -170,6 +188,7 @@ fn load(socket: &Path) -> LoadOutcome {
     match request_once(socket, &Request::ListBlocklists(NoArgs {}), UI_TIMEOUT) {
         Ok(Response::Blocklists(dto)) => LoadOutcome::Loaded {
             dto,
+            default_refresh: snapshot_cadence(socket),
             status: String::new(),
         },
         Ok(Response::Error { code, message }) => {
@@ -190,7 +209,11 @@ fn act(socket: &Path, action: &UiAction) -> LoadOutcome {
         Err(error) => return LoadOutcome::Failed(format!("could not reach the agent: {error}")),
     };
     match request_once(socket, &Request::ListBlocklists(NoArgs {}), UI_TIMEOUT) {
-        Ok(Response::Blocklists(dto)) => LoadOutcome::Loaded { dto, status: done },
+        Ok(Response::Blocklists(dto)) => LoadOutcome::Loaded {
+            dto,
+            default_refresh: snapshot_cadence(socket),
+            status: done,
+        },
         Ok(other) => LoadOutcome::Failed(format!("{done}, but reloading failed: {other:?}")),
         Err(error) => LoadOutcome::Failed(format!("{done}, but reloading failed: {error}")),
     }
@@ -200,18 +223,33 @@ fn read_attr(cx: &App, handle: &DocumentHandle, node: NodeId, name: &str) -> Opt
     handle.read(cx, |engine| engine.attribute(node, name).ok().flatten())
 }
 
+fn read_selector_value(cx: &App, handle: &DocumentHandle, selector: &str) -> Option<String> {
+    handle.read(cx, |doc| {
+        doc.query_selector(selector)
+            .ok()
+            .flatten()
+            .and_then(|node| doc.control_value(node))
+    })
+}
+
 /// Reads the clicked element's data attributes and turns them into an action.
 fn action_from_event(cx: &App, handle: &DocumentHandle, node: NodeId) -> Option<UiAction> {
     let read = |name: &str| read_attr(cx, handle, node, name);
-    ActionAttrs {
+    let attrs = ActionAttrs {
         action: read("data-action"),
         name: read("data-name"),
         enabled: read("data-enabled"),
         url: read("data-url"),
         kind: read("data-kind"),
         refresh: read("data-refresh"),
-    }
-    .into_action()
+        select_id: read("data-select"),
+    };
+    let selected = attrs
+        .select_id
+        .as_deref()
+        .and_then(|id| read_selector_value(cx, handle, &format!("#{id}")))
+        .filter(|value| !value.is_empty());
+    attrs.into_action(selected.as_deref())
 }
 
 fn build_page(
@@ -349,8 +387,12 @@ impl BlocklistsView {
 
     fn apply(&mut self, outcome: LoadOutcome, cx: &mut Context<'_, Self>) {
         match outcome {
-            LoadOutcome::Loaded { dto, status } => {
-                self.vm = build(&dto, now_secs());
+            LoadOutcome::Loaded {
+                dto,
+                default_refresh,
+                status,
+            } => {
+                self.vm = build(&dto, default_refresh, now_secs());
                 self.status = status.into();
             }
             LoadOutcome::Failed(error) => {
@@ -417,6 +459,7 @@ mod tests {
             url: url.map(ToOwned::to_owned),
             kind: kind.map(ToOwned::to_owned),
             refresh: refresh.map(ToOwned::to_owned),
+            select_id: None,
         }
     }
 
@@ -431,29 +474,29 @@ mod tests {
     #[test]
     fn actions_parse_from_document_attributes() {
         assert_eq!(
-            attrs("toggle", Some("My-List"), Some("true"), None, None, None).into_action(),
+            attrs("toggle", Some("My-List"), Some("true"), None, None, None).into_action(None),
             Some(UiAction::Toggle {
                 name: "My-List".into(),
                 enabled: true,
             })
         );
         assert_eq!(
-            attrs("toggle", Some("My-List"), Some("false"), None, None, None).into_action(),
+            attrs("toggle", Some("My-List"), Some("false"), None, None, None).into_action(None),
             Some(UiAction::Toggle {
                 name: "My-List".into(),
                 enabled: false,
             })
         );
         assert_eq!(
-            attrs("toggle", Some("My-List"), Some("maybe"), None, None, None).into_action(),
+            attrs("toggle", Some("My-List"), Some("maybe"), None, None, None).into_action(None),
             None
         );
         assert_eq!(
-            attrs("toggle", None, Some("true"), None, None, None).into_action(),
+            attrs("toggle", None, Some("true"), None, None, None).into_action(None),
             None
         );
         assert_eq!(
-            attrs("refresh", Some("My-List"), None, None, None, None).into_action(),
+            attrs("refresh", Some("My-List"), None, None, None, None).into_action(None),
             Some(UiAction::Refresh {
                 name: "My-List".into(),
             })
@@ -466,7 +509,7 @@ mod tests {
             Some("hosts"),
             Some("daily"),
         )
-        .into_action();
+        .into_action(None);
         assert_eq!(
             add,
             Some(UiAction::Add {
@@ -474,6 +517,24 @@ mod tests {
                 url: "https://example.com/s.txt".into(),
                 kind: "hosts".into(),
                 refresh: "daily".into(),
+            })
+        );
+        let chosen = attrs(
+            "add",
+            Some("Suggested"),
+            None,
+            Some("https://example.com/s.txt"),
+            Some("hosts"),
+            Some("daily"),
+        )
+        .into_action(Some("weekly"));
+        assert_eq!(
+            chosen,
+            Some(UiAction::Add {
+                name: "Suggested".into(),
+                url: "https://example.com/s.txt".into(),
+                kind: "hosts".into(),
+                refresh: "weekly".into(),
             })
         );
         assert_eq!(
@@ -485,11 +546,11 @@ mod tests {
                 Some("hosts"),
                 Some("daily")
             )
-            .into_action(),
+            .into_action(None),
             None
         );
         assert_eq!(
-            attrs("delete", Some("My-List"), None, None, None, None).into_action(),
+            attrs("delete", Some("My-List"), None, None, None, None).into_action(None),
             None
         );
     }
@@ -536,7 +597,7 @@ mod tests {
                 name: "Suggested".into(),
                 url: "https://example.com/s.txt".into(),
                 kind: "hosts".into(),
-                refresh: "daily".into(),
+                refresh: Some("daily".into()),
             }
         );
         assert_eq!(add.timeout(), UI_TIMEOUT);
@@ -550,6 +611,7 @@ mod tests {
             rows: Vec::new(),
             suggestions: Vec::new(),
             summary: "0 of 0 lists, 0 total entries".into(),
+            cadence_options: Vec::new(),
         };
         let load_status = load_error_status("unavailable", "unavailable: daemon offline");
         assert_eq!(

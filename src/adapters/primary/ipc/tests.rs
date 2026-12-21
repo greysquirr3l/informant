@@ -764,6 +764,9 @@ async fn control_center_requests_dispatch_over_ipc() -> R {
     peer.send(r#"{"v":1,"id":12,"body":{"type":"open_window","target":"rules"}}"#)
         .await?;
     assert_eq!(peer.next_reply().await?.body, Response::Ok);
+    peer.send(r#"{"v":1,"id":14,"body":{"type":"open_window","target":"settings"}}"#)
+        .await?;
+    assert_eq!(peer.next_reply().await?.body, Response::Ok);
     peer.send(r#"{"v":1,"id":13,"body":{"type":"allow_denied","id":7,"duration":"someday"}}"#)
         .await?;
     assert!(is_error(&peer.next_reply().await?, code::INVALID));

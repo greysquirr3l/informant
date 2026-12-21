@@ -4,7 +4,9 @@
 //! module only lays them out and escapes every value that originated as a
 //! string on the wire.
 
-use crate::application::blocklist_view::{BlocklistsVm, RowVm, SuggestionVm};
+use std::fmt::Write as _;
+
+use crate::application::blocklist_view::{BlocklistsVm, CadenceOption, RowVm, SuggestionVm};
 
 const BLOCKLISTS_CSS: &str = include_str!("../../../../assets/css/blocklists.css");
 
@@ -42,8 +44,8 @@ pub fn body(vm: &BlocklistsVm, status: &str) -> String {
         out.push_str("<p class=\"bl-empty\">No suggestions available.</p>\n");
     } else {
         out.push_str("<div class=\"bl-list\">\n");
-        for suggestion in &vm.suggestions {
-            out.push_str(&suggestion_html(suggestion));
+        for (index, suggestion) in vm.suggestions.iter().enumerate() {
+            out.push_str(&suggestion_html(index, suggestion, &vm.cadence_options));
         }
         out.push_str("</div>\n");
     }
@@ -96,7 +98,22 @@ fn row_html(row: &RowVm) -> String {
     )
 }
 
-fn suggestion_html(suggestion: &SuggestionVm) -> String {
+fn suggestion_html(
+    index: usize,
+    suggestion: &SuggestionVm,
+    cadence_options: &[CadenceOption],
+) -> String {
+    let mut options = String::new();
+    for option in cadence_options {
+        let selected = if option.selected { " selected" } else { "" };
+        let _ = write!(
+            options,
+            "<option value=\"{}\"{}>{}</option>",
+            escape(option.value),
+            selected,
+            escape(option.label)
+        );
+    }
     format!(
         concat!(
             "<div class=\"bl-row\">",
@@ -110,7 +127,8 @@ fn suggestion_html(suggestion: &SuggestionVm) -> String {
             "<span class=\"chip\">{schedule}</span>",
             "</div></div>",
             "<div class=\"bl-actions\">",
-            "<button class=\"btn neutral\" type=\"button\" data-action=\"add\" data-name=\"{name}\" data-url=\"{url}\" data-kind=\"{kind_wire}\" data-refresh=\"{refresh_wire}\">Add</button>",
+            "<label class=\"bl-cadence\" title=\"Suggested cadence: {schedule}\"><span class=\"bl-cadence-label\">Refresh</span><select id=\"bl-refresh-{index}\" class=\"bl-select\" aria-label=\"Refresh cadence for {name}\">{options}</select></label>",
+            "<button class=\"btn neutral\" type=\"button\" data-action=\"add\" data-name=\"{name}\" data-url=\"{url}\" data-kind=\"{kind_wire}\" data-refresh=\"{refresh_wire}\" data-select=\"bl-refresh-{index}\">Add</button>",
             "</div></div>\n"
         ),
         name = escape(&suggestion.name),
@@ -121,6 +139,8 @@ fn suggestion_html(suggestion: &SuggestionVm) -> String {
         schedule = escape(suggestion.schedule_label),
         kind_wire = escape(suggestion.kind),
         refresh_wire = escape(suggestion.refresh),
+        index = index,
+        options = options,
     )
 }
 
@@ -142,6 +162,26 @@ fn escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cadence_options() -> Vec<CadenceOption> {
+        vec![
+            CadenceOption {
+                value: "hourly",
+                label: "Hourly",
+                selected: false,
+            },
+            CadenceOption {
+                value: "daily",
+                label: "Daily",
+                selected: true,
+            },
+            CadenceOption {
+                value: "weekly",
+                label: "Weekly",
+                selected: false,
+            },
+        ]
+    }
 
     fn sample_vm() -> BlocklistsVm {
         BlocklistsVm {
@@ -176,6 +216,7 @@ mod tests {
                 topic_label: "Advertising",
             }],
             summary: "1 of 2 lists, 1,234 total entries".into(),
+            cadence_options: cadence_options(),
         }
     }
 
@@ -199,6 +240,9 @@ mod tests {
         assert!(html.contains(
             "data-action=\"add\" data-name=\"Suggested\" data-url=\"https://example.com/s.txt\" data-kind=\"hosts\" data-refresh=\"daily\""
         ));
+        assert!(html.contains("<select id=\"bl-refresh-0\""), "{html}");
+        assert!(html.contains("<option value=\"daily\" selected>Daily</option>"));
+        assert!(html.contains("<option value=\"hourly\">Hourly</option>"));
         assert!(html.contains("Advertising"));
         assert!(html.contains("Loaded"));
         assert!(html.contains(".bl-page"));
@@ -228,6 +272,7 @@ mod tests {
                 topic_label: "Other",
             }],
             summary: hostile.into(),
+            cadence_options: cadence_options(),
         };
         let html = body(&vm, hostile);
         assert!(!html.contains("<script>"));
@@ -241,6 +286,7 @@ mod tests {
             rows: Vec::new(),
             suggestions: Vec::new(),
             summary: "0 of 0 lists, 0 total entries".into(),
+            cadence_options: cadence_options(),
         };
         let html = body(&vm, "");
         assert!(html.contains("No subscriptions yet"));

@@ -306,7 +306,7 @@ mod tests {
             name: SubscriptionName::new("My List"),
             url: "https://example.com/list.txt".parse()?,
             kind: BlocklistKind::Hosts,
-            refresh: Refresh::Daily,
+            refresh: Some(Refresh::Daily),
         })
     }
 
@@ -351,6 +351,17 @@ mod tests {
         let sub = dto.subscriptions.first().ok_or("missing")?;
         assert_eq!(sub.entry_count, 3);
         assert_eq!(sub.last_fetched, Some(1_000));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn add_without_cadence_stores_the_default() -> R {
+        let (controller, _) = controller();
+        let mut item = entry()?;
+        item.refresh = None;
+        controller.add_blocklist(item).await?;
+        let dto = controller.blocklists().await?;
+        assert_eq!(dto.subscriptions.first().ok_or("missing")?.refresh, "daily");
         Ok(())
     }
 

@@ -324,6 +324,21 @@ fn labels_are_escaped_and_initial_controls_are_disabled() -> R {
 }
 
 #[test]
+fn footer_links_settings_and_offers_a_reload_path() -> R {
+    let initial = view::render_body(&UiState::initial(), "0.1.0");
+    assert!(initial.contains("id=\"cc-retry\""), "{initial}");
+    assert!(initial.contains(">Retry</button>"), "{initial}");
+    assert!(initial.contains("data-target=\"settings\""), "{initial}");
+
+    let loaded = view::render_body(&fixture(false)?, "0.1.0");
+    assert!(loaded.contains("data-target=\"monitor\""), "{loaded}");
+    assert!(loaded.contains("data-target=\"rules\""), "{loaded}");
+    assert!(loaded.contains("data-target=\"settings\""), "{loaded}");
+    assert!(loaded.contains(">Refresh</button>"), "{loaded}");
+    Ok(())
+}
+
+#[test]
 fn window_sources_never_reference_tokio() {
     for (name, source) in [
         ("mod.rs", include_str!("mod.rs")),

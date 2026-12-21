@@ -59,6 +59,16 @@ fn control_center_args(socket: Option<&Path>) -> Vec<OsString> {
     args
 }
 
+fn settings_args(socket: Option<&Path>) -> Vec<OsString> {
+    let mut args = Vec::with_capacity(3);
+    if let Some(socket) = socket {
+        args.push(OsString::from("--socket"));
+        args.push(socket.as_os_str().to_owned());
+    }
+    args.push(OsString::from("settings"));
+    args
+}
+
 impl ChildWindowLauncher {
     /// A launcher for `exe`, passing `socket` to each child when given.
     #[must_use]
@@ -146,6 +156,15 @@ impl ChildWindowLauncher {
         self.spawn_with_args(&args)
     }
 
+    /// Open the settings window as an owned child process.
+    ///
+    /// # Errors
+    /// Returns `LaunchError` when the process cannot be started.
+    pub fn open_settings(&self) -> Result<(), LaunchError> {
+        let args = settings_args(self.socket.as_deref());
+        self.spawn_with_args(&args)
+    }
+
     /// Kill and reap every child still running.
     pub fn shutdown(&self) {
         let mut children = self.lock();
@@ -224,6 +243,15 @@ mod tests {
             ]
         );
         assert_eq!(monitor_args(None, None), vec![OsString::from("monitor")]);
+        assert_eq!(
+            settings_args(Some(Path::new("/run/a.sock"))),
+            vec![
+                OsString::from("--socket"),
+                OsString::from("/run/a.sock"),
+                OsString::from("settings"),
+            ]
+        );
+        assert_eq!(settings_args(None), vec![OsString::from("settings")]);
     }
 
     #[cfg(unix)]

@@ -282,16 +282,7 @@ impl ControlCenterWindow {
                     ),
                     cx,
                 )?;
-                page.on_click(
-                    ".cc-link",
-                    on_click_attr(
-                        weak.clone(),
-                        page_weak.clone(),
-                        "data-target",
-                        Self::open_window,
-                    ),
-                    cx,
-                )?;
+                Self::bind_footer_handlers(page, &weak, &page_weak, cx)?;
                 bind_chart_handlers(page, &weak, &page_weak, cx)?;
                 Ok::<(), sparklemotion::adapters::secondary::engine::EngineError>(())
             })
@@ -312,6 +303,41 @@ impl ControlCenterWindow {
         );
         self.subscriptions.push(subscription);
         Ok(())
+    }
+
+    fn bind_footer_handlers(
+        page: &mut HtmlDocument,
+        weak: &WeakEntity<Self>,
+        page_weak: &WeakEntity<HtmlDocument>,
+        cx: &mut Context<'_, HtmlDocument>,
+    ) -> Result<(), sparklemotion::adapters::secondary::engine::EngineError> {
+        page.on_click(
+            "#cc-retry",
+            {
+                let weak = weak.clone();
+                move |_event: &DomEvent, _window, cx| {
+                    let _ = weak.update(cx, Self::retry);
+                }
+            },
+            cx,
+        )?;
+        page.on_click(
+            ".cc-link",
+            on_click_attr(
+                weak.clone(),
+                page_weak.clone(),
+                "data-target",
+                Self::open_window,
+            ),
+            cx,
+        )?;
+        Ok(())
+    }
+
+    fn retry(&mut self, cx: &mut Context<'_, Self>) {
+        self.ui.notice = Some("Refreshing\u{2026}".into());
+        self.render_page(cx);
+        self.start_initial_load(cx);
     }
 
     fn start_initial_load(&mut self, cx: &Context<'_, Self>) {
@@ -459,7 +485,9 @@ impl ControlCenterWindow {
     }
 
     fn open_window(&mut self, target: String, cx: &Context<'_, Self>) {
-        if self.ui.snapshot.is_none() || !matches!(target.as_str(), "monitor" | "rules") {
+        if self.ui.snapshot.is_none()
+            || !matches!(target.as_str(), "monitor" | "rules" | "settings")
+        {
             return;
         }
         let socket = self.socket.clone();

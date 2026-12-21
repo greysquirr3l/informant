@@ -96,6 +96,12 @@ impl RecentDenied {
             .find(|entry| entry.id == id)
             .map(|entry| entry.connection.clone())
     }
+
+    /// Forget the entry `id` after it was allowed, so it does not reappear
+    /// the next time Recently Denied is read.
+    pub(crate) fn remove(&self, id: u64) {
+        lock(&self.entries).retain(|entry| entry.id != id);
+    }
 }
 
 /// Rebuild the connection facts a rule needs from a compact event row.

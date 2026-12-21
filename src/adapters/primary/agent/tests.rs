@@ -35,7 +35,7 @@ use crate::adapters::secondary::blocklist_store::BlocklistPaths;
 use crate::adapters::secondary::network_manager::NetworkError;
 use crate::adapters::secondary::sqlite::{Mode as SqliteMode, SqliteStore};
 use crate::application::ipc::{
-    Envelope, Request, Response, SettingsUpdateDto, SnapshotDto, encode_line, mode, scope,
+    Envelope, NoArgs, Request, Response, SettingsUpdateDto, SnapshotDto, encode_line, mode, scope,
 };
 use crate::application::prompt_flow::{LaunchError, WindowLauncher};
 use crate::application::prompt_notify::{
@@ -116,6 +116,7 @@ struct FakeLauncher {
     monitors: Mutex<u32>,
     monitor_rules: Mutex<u32>,
     control_centers: Mutex<u32>,
+    settings: Mutex<u32>,
     closed: AtomicBool,
 }
 
@@ -129,6 +130,13 @@ impl FakeLauncher {
 
     fn monitors(&self) -> Result<u32, String> {
         self.monitors
+            .lock()
+            .map(|count| *count)
+            .map_err(|error| error.to_string())
+    }
+
+    fn settings_launches(&self) -> Result<u32, String> {
+        self.settings
             .lock()
             .map(|count| *count)
             .map_err(|error| error.to_string())
@@ -161,6 +169,13 @@ impl AgentLauncher for FakeLauncher {
 
     fn launch_control_center(&self) -> Result<(), LaunchError> {
         if let Ok(mut count) = self.control_centers.lock() {
+            *count = count.saturating_add(1);
+        }
+        Ok(())
+    }
+
+    fn launch_settings(&self) -> Result<(), LaunchError> {
+        if let Ok(mut count) = self.settings.lock() {
             *count = count.saturating_add(1);
         }
         Ok(())
@@ -729,6 +744,185 @@ async fn agent_ipc_updates_settings_and_persists_them() -> R {
     assert_eq!(stored.prompt_timeout_secs, 45);
     assert_eq!(stored.reduce_motion, None);
 
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_ipc_add_blocklist_defaults_cadence_from_settings() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let reply = peer
+        .request(
+            1,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    blocklist_refresh: Some("weekly".into()),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(
+        matches!(&reply, Response::Settings(settings) if settings.blocklist_refresh == "weekly"),
+        "{reply:?}"
+    );
+
+    // An add with no cadence resolves from the live settings; an explicit
+    // cadence is kept concrete.
+    let added = peer
+        .request(
+            2,
+            Request::AddBlocklist {
+                name: "My List".into(),
+                url: "https://example.com/list.txt".into(),
+                kind: "hosts".into(),
+                refresh: None,
+            },
+        )
+        .await?;
+    assert_eq!(added, Response::Ok);
+    let explicit = peer
+        .request(
+            3,
+            Request::AddBlocklist {
+                name: "Hourly List".into(),
+                url: "https://example.com/hourly.txt".into(),
+                kind: "domains".into(),
+                refresh: Some("hourly".into()),
+            },
+        )
+        .await?;
+    assert_eq!(explicit, Response::Ok);
+    let Response::Blocklists(blocklists) =
+        peer.request(4, Request::ListBlocklists(NoArgs {})).await?
+    else {
+        return Err("expected blocklists".into());
+    };
+    let stored = blocklists
+        .subscriptions
+        .iter()
+        .find(|sub| sub.name == "My-List")
+        .ok_or("missing blocklist")?;
+    assert_eq!(stored.refresh, "weekly");
+    let hourly = blocklists
+        .subscriptions
+        .iter()
+        .find(|sub| sub.name == "Hourly-List")
+        .ok_or("missing explicit blocklist")?;
+    assert_eq!(hourly.refresh, "hourly");
+
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_ipc_opens_the_settings_window_through_the_launcher() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let reply = peer
+        .request(
+            1,
+            Request::OpenWindow {
+                target: "settings".into(),
+            },
+        )
+        .await?;
+    assert_eq!(reply, Response::Ok);
+    assert_eq!(h.launcher.settings_launches()?, 1);
+    let reply = peer
+        .request(
+            2,
+            Request::OpenWindow {
+                target: "rules".into(),
+            },
+        )
+        .await?;
+    assert_eq!(reply, Response::Ok);
+    assert_eq!(h.launcher.settings_launches()?, 1);
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_allow_denied_prunes_the_recently_denied_entry() -> R {
+    let (mut h, replies, mut notifications) = start_agent_with_rule_and_stats().await?;
+    let mut daemon = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let event = pb::Event {
+        connection: Some(wire_conn()),
+        rule: Some(pb::Rule {
+            name: "deny-curl".into(),
+            action: "deny".into(),
+            ..pb::Rule::default()
+        }),
+        unixnano: 1_700_000_000_000_000_000,
+        ..pb::Event::default()
+    };
+    let reply = daemon
+        .ping(pb::PingRequest {
+            id: 9,
+            stats: Some(pb::Statistics {
+                rules: 1,
+                connections: 1,
+                dropped: 1,
+                events: vec![event],
+                ..pb::Statistics::default()
+            }),
+        })
+        .await?
+        .into_inner();
+    assert_eq!(reply.id, 9);
+
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let Response::RecentlyDenied(denied) =
+        peer.request(1, Request::RecentlyDenied(NoArgs {})).await?
+    else {
+        return Err("expected recently denied".into());
+    };
+    let entry = denied.items.first().ok_or("denied entry")?;
+    assert_eq!(entry.label, "curl -> example.com:443");
+    let id = entry.id;
+
+    let (allow, daemon_side) = tokio::join!(
+        peer.request(
+            2,
+            Request::AllowDenied {
+                id,
+                duration: "always".into(),
+            },
+        ),
+        async {
+            let note = tokio::time::timeout(Duration::from_secs(3), notifications.message())
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?
+                .ok_or("notification")?;
+            assert_eq!(note.r#type, pb::Action::ChangeRule as i32);
+            replies
+                .send(pb::NotificationReply {
+                    id: note.id,
+                    code: 0,
+                    data: String::new(),
+                })
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok::<(), Box<dyn Error>>(())
+        }
+    );
+    assert_eq!(allow?, Response::Ok);
+    daemon_side?;
+
+    let Response::RecentlyDenied(after) =
+        peer.request(3, Request::RecentlyDenied(NoArgs {})).await?
+    else {
+        return Err("expected recently denied".into());
+    };
+    assert!(
+        after.items.is_empty(),
+        "the allowed entry must not reappear: {after:?}"
+    );
     h.stop().await??;
     Ok(())
 }

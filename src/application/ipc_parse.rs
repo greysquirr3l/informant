@@ -29,6 +29,8 @@ pub enum WindowTarget {
     Monitor,
     /// The monitor's Rules tab.
     Rules,
+    /// The settings window.
+    Settings,
 }
 
 /// A request whose values have all been parsed.
@@ -247,7 +249,8 @@ fn parse_window_target(text: &str) -> Result<WindowTarget, DomainError> {
     match text {
         "monitor" => Ok(WindowTarget::Monitor),
         "rules" => Ok(WindowTarget::Rules),
-        _ => Err(invalid("window", "expected monitor or rules")),
+        "settings" => Ok(WindowTarget::Settings),
+        _ => Err(invalid("window", "expected monitor, rules or settings")),
     }
 }
 
@@ -399,7 +402,7 @@ impl TryFrom<Request> for Command {
                 name: parse_subscription_name(&name)?,
                 url: url.parse()?,
                 kind: kind.parse()?,
-                refresh: refresh.parse()?,
+                refresh: refresh.map(|text| text.parse()).transpose()?,
             }),
             Request::PauseFiltering { minutes } => Self::PauseFiltering(
                 NonZeroU32::new(minutes).ok_or_else(|| invalid("minutes", "must be at least 1"))?,
@@ -470,7 +473,7 @@ mod tests {
             name: "My List".into(),
             url: "https://example.com/list.txt".into(),
             kind: "hosts".into(),
-            refresh: "daily".into(),
+            refresh: Some("daily".into()),
         };
         let Command::AddBlocklist(entry) = Command::try_from(add)? else {
             return Err("expected an add command".into());
@@ -478,7 +481,21 @@ mod tests {
         assert_eq!(entry.name.as_str(), "My-List");
         assert_eq!(entry.url.as_str(), "https://example.com/list.txt");
         assert_eq!(entry.kind, crate::domain::blocklist::BlocklistKind::Hosts);
-        assert_eq!(entry.refresh, crate::domain::blocklist::Refresh::Daily);
+        assert_eq!(
+            entry.refresh,
+            Some(crate::domain::blocklist::Refresh::Daily)
+        );
+
+        let defaulted = Request::AddBlocklist {
+            name: "My List".into(),
+            url: "https://example.com/list.txt".into(),
+            kind: "hosts".into(),
+            refresh: None,
+        };
+        let Command::AddBlocklist(entry) = Command::try_from(defaulted)? else {
+            return Err("expected an add command".into());
+        };
+        assert_eq!(entry.refresh, None);
 
         let set = Request::SetBlocklistEnabled {
             name: "My List".into(),
@@ -500,7 +517,7 @@ mod tests {
             name: name.into(),
             url: url.into(),
             kind: kind.into(),
-            refresh: refresh.into(),
+            refresh: Some(refresh.into()),
         };
         for request in [
             bad("http://example.com/l", "hosts", "daily", "x"),
@@ -593,9 +610,15 @@ mod tests {
             })?,
             Command::OpenWindow(WindowTarget::Rules)
         );
-        assert!(
+        assert_eq!(
             Command::try_from(Request::OpenWindow {
                 target: "settings".into(),
+            })?,
+            Command::OpenWindow(WindowTarget::Settings)
+        );
+        assert!(
+            Command::try_from(Request::OpenWindow {
+                target: "bogus".into(),
             })
             .is_err()
         );

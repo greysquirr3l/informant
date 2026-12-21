@@ -33,6 +33,9 @@ html, body { height: 100%; }
 .bl-badge.on { background: var(--allow-tint); color: var(--allow); }
 .bl-actions { display: flex; align-items: center; gap: 10px; flex: none; margin-left: auto; }
 .bl-actions .btn, .bl-actions .switch { flex: none; }
+.bl-cadence { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.bl-cadence-label { font-size: 11px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.bl-select { height: 36px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--hover); color: var(--text); font-size: 13px; font-family: inherit; }
 .bl-empty { margin: 0; color: var(--muted); font-size: 13px; }
 .switch.is-on { background: var(--accent); border-color: var(--accent); }
 .switch.is-on .thumb { top: 2px; left: 24px; width: 24px; height: 24px; background: var(--on-accent); }

@@ -647,6 +647,10 @@ impl AgentLauncher for ChildWindowLauncher {
         self.open_control_center()
     }
 
+    fn launch_settings(&self) -> Result<(), LaunchError> {
+        self.open_settings()
+    }
+
     fn close_children(&self) {
         self.shutdown();
     }

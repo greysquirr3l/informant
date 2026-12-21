@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use crate::application::blocklist_records::{BlocklistRecord, StoreError, Validators};
 use crate::application::daemon_link::LinkError;
+use crate::application::settings::DEFAULT_BLOCKLIST_REFRESH;
 use crate::domain::blocklist::{
     BlocklistKind, BlocklistSubscription, BlocklistUrl, Refresh, SubscriptionName, SuggestedList,
     blocklist_rule, suggested_defaults,
@@ -63,8 +64,8 @@ pub struct NewBlocklist {
     pub url: BlocklistUrl,
     /// What the list contains.
     pub kind: BlocklistKind,
-    /// Refresh cadence.
-    pub refresh: Refresh,
+    /// Refresh cadence; `None` stores the built-in default.
+    pub refresh: Option<Refresh>,
 }
 
 /// Subscriptions plus the suggestions offered to the user.
@@ -158,7 +159,7 @@ impl<S: BlocklistRepository, A: RuleApplier> EditBlocklist<S, A> {
                 name: entry.name,
                 url: entry.url,
                 kind: entry.kind,
-                refresh: entry.refresh,
+                refresh: entry.refresh.unwrap_or(DEFAULT_BLOCKLIST_REFRESH),
                 last_fetched: None,
                 entry_count: 0,
                 enabled: false,
@@ -269,7 +270,7 @@ mod tests {
             name: SubscriptionName::new("My List"),
             url: "https://example.com/list.txt".parse()?,
             kind: BlocklistKind::Hosts,
-            refresh: Refresh::Daily,
+            refresh: Some(Refresh::Daily),
         })
     }
 
@@ -333,6 +334,23 @@ mod tests {
         assert_eq!(sent.len(), 2);
         assert!(sent.get(1).is_some_and(|r| !r.enabled));
         assert!(!store.get(&name)?.ok_or("missing")?.subscription.enabled);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_cadence_stores_the_built_in_default() -> R {
+        let store = Store::default();
+        let rules = Rules::default();
+        let edit = EditBlocklist::new(store.clone(), rules);
+        let mut entry = new_list()?;
+        entry.refresh = None;
+        edit.add(entry)?;
+        let stored = store.all()?;
+        assert!(
+            stored
+                .first()
+                .is_some_and(|r| r.subscription.refresh == Refresh::Daily)
+        );
         Ok(())
     }
 

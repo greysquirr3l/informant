@@ -66,6 +66,11 @@ pub(crate) trait AgentLauncher: WindowLauncher + Send + Sync {
     /// # Errors
     /// When the child process cannot be started.
     fn launch_control_center(&self) -> Result<(), LaunchError>;
+    /// Open the settings window.
+    ///
+    /// # Errors
+    /// When the child process cannot be started.
+    fn launch_settings(&self) -> Result<(), LaunchError>;
     /// Kill and reap every child window still running.
     fn close_children(&self);
 }

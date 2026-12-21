@@ -422,10 +422,12 @@ fn tiles_section(ui: &UiState) -> String {
     )
 }
 
-fn footer(version: &str) -> String {
+fn footer(version: &str, offline: bool) -> String {
+    let retry_label = if offline { "Retry" } else { "Refresh" };
     format!(
-        "<footer class=\"cc-foot\"><span class=\"cc-version\">{}</span><div class=\"cc-links\"><button class=\"cc-link\" type=\"button\" data-target=\"monitor\">Monitor</button><button class=\"cc-link\" type=\"button\" data-target=\"rules\">Rules</button></div></footer>",
-        escape_html(&version_label(version))
+        "<footer class=\"cc-foot\"><span class=\"cc-version\">{}</span><div class=\"cc-links\"><button id=\"cc-retry\" class=\"cc-link\" type=\"button\" title=\"Reload agent state\">{}</button><button class=\"cc-link\" type=\"button\" data-target=\"monitor\">Monitor</button><button class=\"cc-link\" type=\"button\" data-target=\"rules\">Rules</button><button class=\"cc-link\" type=\"button\" data-target=\"settings\">Settings</button></div></footer>",
+        escape_html(&version_label(version)),
+        retry_label
     )
 }
 
@@ -448,7 +450,7 @@ pub(super) fn render_body(ui: &UiState, version: &str) -> String {
             escape_html(notice)
         );
     }
-    out.push_str(&footer(version));
+    out.push_str(&footer(version, ui.snapshot.is_none()));
     out.push_str("</div>");
     out
 }

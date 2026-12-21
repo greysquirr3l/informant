@@ -2,7 +2,8 @@
 //! renders what this produces and never computes labels, counts or relative
 //! times itself.
 
-use crate::application::ipc::BlocklistsDto;
+use crate::application::ipc::{BlocklistsDto, SettingsDto};
+use crate::domain::blocklist::Refresh;
 
 /// One subscription row.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +45,17 @@ pub struct SuggestionVm {
     pub topic_label: &'static str,
 }
 
+/// One option in a suggestion's refresh-cadence select.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CadenceOption {
+    /// Wire value sent when adding.
+    pub value: &'static str,
+    /// Human-readable cadence.
+    pub label: &'static str,
+    /// Whether this option is the settings default (pre-selected).
+    pub selected: bool,
+}
+
 /// Everything the Blocklists screen shows.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BlocklistsVm {
@@ -53,6 +65,9 @@ pub struct BlocklistsVm {
     pub suggestions: Vec<SuggestionVm>,
     /// "2 of 3 enabled · 1,234 total entries".
     pub summary: String,
+    /// Cadence choices offered when adding a suggested list, with the
+    /// settings default pre-selected.
+    pub cadence_options: Vec<CadenceOption>,
 }
 
 /// Human-readable name of a wire kind string.
@@ -146,9 +161,32 @@ fn ago_label(count: i64, unit: &str) -> String {
     }
 }
 
+/// The cadence new subscriptions start on, read from snapshot settings.
+/// Unknown spellings fall back to daily.
+#[must_use]
+pub fn default_refresh(settings: &SettingsDto) -> &'static str {
+    settings
+        .blocklist_refresh
+        .parse::<Refresh>()
+        .unwrap_or(Refresh::Daily)
+        .as_str()
+}
+
+/// The three cadence choices, with `default` pre-selected.
+fn cadence_options(default: Refresh) -> Vec<CadenceOption> {
+    [Refresh::Hourly, Refresh::Daily, Refresh::Weekly]
+        .into_iter()
+        .map(|refresh| CadenceOption {
+            value: refresh.as_str(),
+            label: schedule_label(refresh.as_str()),
+            selected: refresh == default,
+        })
+        .collect()
+}
+
 /// Derive the whole screen's labels from the agent's reply at `now`.
 #[must_use]
-pub fn build(dto: &BlocklistsDto, now: i64) -> BlocklistsVm {
+pub fn build(dto: &BlocklistsDto, default_refresh: &str, now: i64) -> BlocklistsVm {
     let rows: Vec<RowVm> = dto
         .subscriptions
         .iter()
@@ -189,10 +227,12 @@ pub fn build(dto: &BlocklistsDto, now: i64) -> BlocklistsVm {
         count_label(total_entries),
         plural_u64(total_entries, "entry", "entries"),
     );
+    let default = default_refresh.parse::<Refresh>().unwrap_or(Refresh::Daily);
     BlocklistsVm {
         rows,
         suggestions,
         summary,
+        cadence_options: cadence_options(default),
     }
 }
 
@@ -288,8 +328,19 @@ mod tests {
                 enabled_by_default: false,
             }],
         };
-        let vm = build(&dto, 1000);
+        let vm = build(&dto, "weekly", 1000);
         assert_eq!(vm.summary, "1 of 2 lists, 1,234 total entries");
+        assert_eq!(vm.cadence_options.len(), 3);
+        assert!(
+            vm.cadence_options
+                .iter()
+                .any(|option| option.value == "weekly" && option.selected)
+        );
+        assert!(
+            vm.cadence_options
+                .iter()
+                .any(|option| option.value == "hourly" && !option.selected)
+        );
         let Some(first) = vm.rows.first() else {
             return;
         };
@@ -307,5 +358,16 @@ mod tests {
             && s.refresh == "hourly"
             && s.topic_label == "Advertising"
             && s.kind_label == "Domains"));
+
+        let settings = SettingsDto {
+            blocklist_refresh: "hourly".into(),
+            ..SettingsDto::default()
+        };
+        assert_eq!(default_refresh(&settings), "hourly");
+        let unknown = SettingsDto {
+            blocklist_refresh: "often".into(),
+            ..SettingsDto::default()
+        };
+        assert_eq!(default_refresh(&unknown), "daily");
     }
 }

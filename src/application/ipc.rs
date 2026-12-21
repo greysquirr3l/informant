@@ -199,8 +199,9 @@ pub enum Request {
         url: String,
         /// `hosts`, `domains`, `ips` or `nets`.
         kind: String,
-        /// `hourly`, `daily` or `weekly`.
-        refresh: String,
+        /// `hourly`, `daily` or `weekly`; omitted uses the stored default.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh: Option<String>,
     },
     /// Stop filtering for a while.
     PauseFiltering {
@@ -227,7 +228,7 @@ pub enum Request {
     },
     /// Open a related window through the agent's owned launcher.
     OpenWindow {
-        /// `monitor` or `rules`.
+        /// `monitor`, `rules` or `settings`.
         target: String,
     },
 }
@@ -860,7 +861,7 @@ mod tests {
                 name: "x".into(),
                 url: "https://example.com/l".into(),
                 kind: "hosts".into(),
-                refresh: "daily".into(),
+                refresh: Some("daily".into()),
             }
             .is_command()
         );
@@ -881,7 +882,13 @@ mod tests {
                 name: "My List".into(),
                 url: "https://example.com/list.txt".into(),
                 kind: "hosts".into(),
-                refresh: "weekly".into(),
+                refresh: Some("weekly".into()),
+            },
+            Request::AddBlocklist {
+                name: "My Other List".into(),
+                url: "https://example.com/other.txt".into(),
+                kind: "domains".into(),
+                refresh: None,
             },
         ];
         for request in requests {
@@ -891,6 +898,22 @@ mod tests {
             let back: Envelope<Request> = serde_json::from_slice(&out)?;
             assert_eq!(back, env);
         }
+        // An older or simpler client may omit the cadence entirely.
+        let omitted: Envelope<Request> = serde_json::from_str(
+            r#"{"v":1,"id":8,"body":{"type":"add_blocklist","name":"My List","url":"https://example.com/list.txt","kind":"hosts"}}"#,
+        )?;
+        assert_eq!(
+            omitted,
+            Envelope::new(
+                8,
+                Request::AddBlocklist {
+                    name: "My List".into(),
+                    url: "https://example.com/list.txt".into(),
+                    kind: "hosts".into(),
+                    refresh: None,
+                }
+            )
+        );
         let reply = Envelope::new(
             4,
             Response::Blocklists(BlocklistsDto {

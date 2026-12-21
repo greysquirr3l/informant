@@ -117,7 +117,9 @@ where
             now,
         )
         .map_err(|error| CommandError::Failed(error.to_string()))?;
-        self.save(rule).await
+        self.save(rule).await?;
+        self.inner.recent.remove(id);
+        Ok(())
     }
 }
 
@@ -391,7 +393,14 @@ where
             .await
     }
 
-    async fn add_blocklist(&self, entry: NewBlocklist) -> Result<(), CommandError> {
+    async fn add_blocklist(&self, mut entry: NewBlocklist) -> Result<(), CommandError> {
+        if entry.refresh.is_none() {
+            let settings = self.inner.settings.load_settings().unwrap_or_else(|error| {
+                warn!(%error, "cannot read settings for blocklist cadence; using the default");
+                Settings::default()
+            });
+            entry.refresh = Some(settings.blocklist_refresh);
+        }
         self.inner.blocklists.add_blocklist(entry).await
     }
 }
@@ -511,6 +520,7 @@ where
         let result = match target {
             WindowTarget::Monitor => self.inner.launcher.launch_monitor(),
             WindowTarget::Rules => self.inner.launcher.launch_monitor_rules(),
+            WindowTarget::Settings => self.inner.launcher.launch_settings(),
         };
         std::future::ready(result.map_err(|error| CommandError::Failed(error.to_string())))
     }
