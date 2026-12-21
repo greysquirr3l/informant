@@ -20,9 +20,9 @@ pub(crate) enum AgentError {
     /// `XDG_RUNTIME_DIR` is unset or not absolute.
     #[error("XDG_RUNTIME_DIR is not set; cannot place the window IPC socket")]
     NoRuntimeDir,
-    /// Neither `XDG_DATA_HOME` nor `HOME` gives an absolute data directory.
-    #[error("neither XDG_DATA_HOME nor HOME gives an absolute data directory")]
-    NoDataDir,
+    /// Neither `XDG_STATE_HOME` nor `HOME` gives an absolute state directory.
+    #[error("neither XDG_STATE_HOME nor HOME gives an absolute state directory")]
+    NoStateDir,
     /// Neither `XDG_CONFIG_HOME` nor `HOME` gives an absolute config directory.
     #[error("neither XDG_CONFIG_HOME nor HOME gives an absolute config directory")]
     NoConfigDir,
@@ -80,7 +80,8 @@ pub(crate) struct AgentConfig {
     pub(crate) daemon_socket: PathBuf,
     /// Window IPC socket (`$XDG_RUNTIME_DIR/informant/agent.sock`).
     pub(crate) ipc_socket: PathBuf,
-    /// SQLite history under `$XDG_DATA_HOME/informant/`.
+    /// SQLite history under `$XDG_STATE_HOME/informant/history.sqlite3`,
+    /// the same file the monitor and rule usage views read.
     pub(crate) history_path: PathBuf,
     /// Settings file under `$XDG_CONFIG_HOME/informant/`.
     pub(crate) config_path: PathBuf,
@@ -104,7 +105,7 @@ impl AgentConfig {
     ///
     /// # Errors
     /// Fails with the specific missing directory: no runtime dir for the IPC
-    /// socket, no data dir for history, or no config dir for settings and
+    /// socket, no state dir for history, or no config dir for settings and
     /// blocklists.
     pub(crate) fn resolve(
         daemon_socket: PathBuf,
@@ -113,11 +114,11 @@ impl AgentConfig {
         let absolute = |name: &str| env(name).filter(|value| Path::new(value).is_absolute());
         let runtime_dir = absolute("XDG_RUNTIME_DIR").ok_or(AgentError::NoRuntimeDir)?;
         let ipc_socket = socket_path(Path::new(&runtime_dir));
-        let data_base = absolute("XDG_DATA_HOME")
+        let state_base = absolute("XDG_STATE_HOME")
             .map(PathBuf::from)
-            .or_else(|| absolute("HOME").map(|home| Path::new(&home).join(".local/share")))
-            .ok_or(AgentError::NoDataDir)?;
-        let history_path = data_base.join("informant").join("history.db");
+            .or_else(|| absolute("HOME").map(|home| Path::new(&home).join(".local/state")))
+            .ok_or(AgentError::NoStateDir)?;
+        let history_path = state_base.join("informant").join("history.sqlite3");
         let config_path =
             config_file::default_path(|key| env(key)).ok_or(AgentError::NoConfigDir)?;
         let profiles_path =
@@ -159,6 +160,7 @@ mod tests {
             env(&[
                 ("XDG_RUNTIME_DIR", "/run/user/1000"),
                 ("XDG_DATA_HOME", "/data"),
+                ("XDG_STATE_HOME", "/state"),
                 ("XDG_CONFIG_HOME", "/cfg"),
                 ("HOME", "/home/u"),
             ]),
@@ -170,7 +172,7 @@ mod tests {
         );
         assert_eq!(
             config.history_path,
-            PathBuf::from("/data/informant/history.db")
+            PathBuf::from("/state/informant/history.sqlite3")
         );
         assert_eq!(
             config.config_path,
@@ -200,7 +202,7 @@ mod tests {
         let config = config?;
         assert_eq!(
             config.history_path,
-            PathBuf::from("/home/u/.local/share/informant/history.db")
+            PathBuf::from("/home/u/.local/state/informant/history.sqlite3")
         );
         assert_eq!(
             config.config_path,
@@ -209,6 +211,14 @@ mod tests {
         assert!(matches!(
             AgentConfig::resolve(PathBuf::from("/tmp/x.sock"), env(&[("HOME", "/home/u")])),
             Err(AgentError::NoRuntimeDir)
+        ));
+        // With no state directory and no HOME, the history path cannot resolve.
+        assert!(matches!(
+            AgentConfig::resolve(
+                PathBuf::from("/tmp/x.sock"),
+                env(&[("XDG_RUNTIME_DIR", "/run/user/1")])
+            ),
+            Err(AgentError::NoStateDir)
         ));
         Ok(())
     }

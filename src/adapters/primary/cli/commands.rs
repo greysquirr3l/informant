@@ -84,9 +84,6 @@ pub enum CliError {
         /// Files looked at.
         total: usize,
     },
-    /// The subcommand exists but its runtime is not wired into the binary yet.
-    #[error("{0} is not wired up in this build yet")]
-    NotWiredYet(&'static str),
     /// The agent runtime could not start or stopped with an error.
     #[error("{0}")]
     AgentRuntime(String),
@@ -113,7 +110,7 @@ impl CliError {
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
-            Self::NotWiredYet(_) | Self::GuiDisabled(_) => 3,
+            Self::GuiDisabled(_) => 3,
             Self::AgentNotRunning(_)
             | Self::SocketDenied(_)
             | Self::NoRuntimeDir

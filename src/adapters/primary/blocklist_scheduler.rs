@@ -2,9 +2,10 @@
 //!
 //! Wakes every `tick` and asks the `DueRefresh` port to refresh whatever is
 //! due at the current unix time; the port filters with `domain::blocklist::due`
-//! and bounds each download with its own timeout. Agent wiring (T17) builds one
-//! scheduler over the shared `BlocklistController`, keeps the handle for the
-//! process lifetime and calls `shutdown` on stop.
+//! and bounds each download with its own timeout. The agent runtime
+//! (`adapters/primary/agent/runtime.rs`) builds one scheduler over the shared
+//! `BlocklistController`, keeps the handle for the process lifetime and calls
+//! `shutdown` on stop.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

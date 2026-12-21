@@ -10,9 +10,8 @@
 //! running without a tray. [`TrayService::spawn`] returns [`TrayError::NoHost`]
 //! instead for callers that want to handle the missing host themselves.
 //!
-//! Nothing calls either entry point yet: `run_agent` in
-//! `adapters/primary/cli/commands.rs` is still a `NotWiredYet` hook, and the
-//! agent runtime assembly is task T32.
+//! `adapters/primary/agent/tray.rs` calls [`TrayService::spawn_or_skip`] from
+//! the assembled agent runtime.
 
 mod icons;
 
@@ -213,10 +212,36 @@ fn convert(item: &Item, sink: &ActionSink) -> MenuItem<Tray> {
     }
 }
 
+/// Owns the tray's command consumer task so a cancelled tray task cannot
+/// leave it running unattended.
+#[derive(Debug)]
+struct ConsumerGuard(Option<JoinHandle<()>>);
+
+impl ConsumerGuard {
+    const fn new(handle: JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    async fn shutdown(mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+}
+
+impl Drop for ConsumerGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 /// A running tray and its command consumer.
 pub struct TrayService {
     handle: ksni::Handle<Tray>,
-    consumer: JoinHandle<()>,
+    consumer: ConsumerGuard,
     drops: Arc<AtomicU64>,
 }
 
@@ -247,13 +272,13 @@ impl TrayService {
             drops: Arc::clone(&drops),
         };
         let handle = Tray { state, now, sink }.spawn().await?;
-        let consumer = tokio::spawn(async move {
+        let consumer = ConsumerGuard::new(tokio::spawn(async move {
             while let Some(id) = rx.recv().await {
                 // A timed-out command is abandoned; the tray has no way to
                 // report it and the next click starts fresh.
                 let _ = timeout(ACT_TIMEOUT, commands.act(id)).await;
             }
-        });
+        }));
         Ok(Self {
             handle,
             consumer,
@@ -303,8 +328,7 @@ impl TrayService {
     /// Remove the tray from the bus and stop the consumer.
     pub async fn shutdown(self) {
         self.handle.shutdown().await;
-        self.consumer.abort();
-        let _ = self.consumer.await;
+        self.consumer.shutdown().await;
     }
 }
 

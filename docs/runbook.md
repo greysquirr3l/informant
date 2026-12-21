@@ -89,8 +89,9 @@ systemctl --user daemon-reload
 cargo uninstall --root "$HOME/.cargo" informant
 ```
 
-The local SQLite history and config under `$XDG_DATA_HOME` / `$XDG_CONFIG_HOME`
-are left behind; delete them by hand if you want a clean slate.
+The local SQLite history under `$XDG_STATE_HOME`, config under
+`$XDG_CONFIG_HOME` and blocklists under `$XDG_DATA_HOME` are left behind;
+delete them by hand if you want a clean slate.
 
 ## Optional manual hardening: move the UI socket off /tmp
 
