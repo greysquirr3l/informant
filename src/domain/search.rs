@@ -696,6 +696,29 @@ fn country_key_label(row: &EventRow, facts: RowFacts) -> (String, String) {
     special_dest(row, facts).unwrap_or_else(|| ("unknown".to_owned(), "Unknown".to_owned()))
 }
 
+/// Key and label of the top-level group `by` puts `row` in.
+///
+/// The label is what the grouped list shows as the group heading; the key is
+/// stable (a process path, a domain, a country code, or a special-group key
+/// such as `local-network`).
+#[must_use]
+pub fn top_group_key(row: &EventRow, facts: RowFacts, by: GroupBy) -> (String, String) {
+    match by {
+        GroupBy::App => app_key_label(row),
+        GroupBy::Domain => dest_key_label(row, facts),
+        GroupBy::Country => country_key_label(row, facts),
+    }
+}
+
+/// Key and label of the child group of `by` that `row` falls into.
+#[must_use]
+pub fn child_group_key(row: &EventRow, facts: RowFacts, by: GroupBy) -> (String, String) {
+    match by {
+        GroupBy::App | GroupBy::Country => dest_key_label(row, facts),
+        GroupBy::Domain => app_key_label(row),
+    }
+}
+
 /// Group rows into a two-level tree (see [`GroupBy`]).
 ///
 /// Groups are sorted by
@@ -710,11 +733,8 @@ pub fn group<'a>(
 ) -> Vec<Group> {
     let mut top: BTreeMap<String, Acc> = BTreeMap::new();
     for (row, facts) in rows {
-        let ((pk, pl), (ck, cl)) = match by {
-            GroupBy::App => (app_key_label(row), dest_key_label(row, *facts)),
-            GroupBy::Domain => (dest_key_label(row, *facts), app_key_label(row)),
-            GroupBy::Country => (country_key_label(row, *facts), dest_key_label(row, *facts)),
-        };
+        let (pk, pl) = top_group_key(row, *facts, by);
+        let (ck, cl) = child_group_key(row, *facts, by);
         let parent = top.entry(pk).or_default();
         pl.clone_into(&mut parent.label);
         parent.bump(row.verdict);

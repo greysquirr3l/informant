@@ -31,7 +31,7 @@ use crate::application::ipc::{BlocklistsDto, NoArgs, Request, Response};
 use super::assets::document;
 use super::blocklists_html::body as page_body;
 use super::gallery::APP_ID;
-use super::theme::{ThemeMode, detect_system};
+use super::theme::{ThemeMode, detect_reduced_motion, detect_system};
 
 /// Window title when run standalone.
 pub const WINDOW_TITLE: &str = "Informant \u{2014} Blocklists";
@@ -267,7 +267,7 @@ impl BlocklistsView {
     /// [`Self::set_reduce_motion`] when a host shell owns those choices.
     pub fn new(socket: PathBuf, cx: &mut Context<'_, Self>) -> Self {
         let mode = detect_system(|key| std::env::var(key).ok());
-        let reduce_motion = false;
+        let reduce_motion = detect_reduced_motion(|key| std::env::var(key).ok());
         let vm = BlocklistsVm::default();
         let mut status = SharedString::from("Loading blocklists\u{2026}");
         let weak = cx.weak_entity();

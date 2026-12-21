@@ -7,6 +7,8 @@ pub mod blocklist_manage;
 pub mod blocklist_records;
 pub mod blocklist_refresh;
 pub mod blocklist_view;
+pub mod connections_model;
+pub mod connections_vm;
 pub mod daemon_link;
 pub mod ingest_stats;
 pub mod ipc;

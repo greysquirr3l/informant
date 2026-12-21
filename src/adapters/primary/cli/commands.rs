@@ -140,18 +140,35 @@ pub fn run_agent(args: &AgentArgs) -> Result<(), CliError> {
     agent::run(&args.socket).map_err(|error| CliError::AgentRuntime(error.to_string()))
 }
 
-/// Hook for `informant monitor`.
+/// Open `informant monitor` (or `--gallery` for the component gallery).
+///
+/// The socket is resolved only for the monitor window; `--gallery` opens
+/// without an agent and therefore without `XDG_RUNTIME_DIR`.
 ///
 /// # Errors
-/// [`CliError::NotWiredYet`] with the `gui` feature (the monitor window plugs
-/// in here), [`CliError::GuiDisabled`] without it, and [`CliError::Window`]
-/// when `--gallery` cannot open its window.
-pub fn run_monitor(args: &MonitorArgs) -> Result<(), CliError> {
+/// [`CliError::GuiDisabled`] without the `gui` feature, [`CliError::Window`]
+/// when the window cannot be opened, and the socket errors when no agent
+/// socket can be resolved.
+pub fn run_monitor(args: &MonitorArgs, socket: Option<PathBuf>) -> Result<(), CliError> {
     debug!(gallery = args.gallery, "monitor window requested");
     if args.gallery {
         return gallery();
     }
-    gui_hook("the monitor")
+    monitor_window(socket)
+}
+
+#[cfg(feature = "gui")]
+fn monitor_window(socket: Option<PathBuf>) -> Result<(), CliError> {
+    let socket = socket_or_default(socket)?;
+    crate::adapters::primary::gui::monitor::run_monitor(socket).map_err(|error| CliError::Window {
+        what: "the monitor",
+        reason: error.to_string(),
+    })
+}
+
+#[cfg(not(feature = "gui"))]
+fn monitor_window(_socket: Option<PathBuf>) -> Result<(), CliError> {
+    Err(CliError::GuiDisabled("the monitor"))
 }
 
 /// Open `informant prompt <id>`: fetch the prompt's view from the agent and
@@ -194,16 +211,6 @@ const fn prompt_window(
 }
 
 #[cfg(feature = "gui")]
-const fn gui_hook(what: &'static str) -> Result<(), CliError> {
-    Err(CliError::NotWiredYet(what))
-}
-
-#[cfg(not(feature = "gui"))]
-const fn gui_hook(what: &'static str) -> Result<(), CliError> {
-    Err(CliError::GuiDisabled(what))
-}
-
-#[cfg(feature = "gui")]
 fn gallery() -> Result<(), CliError> {
     crate::adapters::primary::gui::gallery::run_gallery().map_err(|error| CliError::Window {
         what: "the component gallery",
@@ -229,7 +236,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Agent => run_agent(&AgentArgs {
             socket: socket.unwrap_or_else(|| PathBuf::from(agent::DEFAULT_DAEMON_SOCKET)),
         }),
-        Command::Monitor(args) => run_monitor(&args),
+        Command::Monitor(args) => run_monitor(&args, socket),
         // The prompt window fetches its view from the agent, so with the
         // `gui` feature it needs a socket. Without it nothing opens and the
         // rebuild hint stays reachable when `XDG_RUNTIME_DIR` is unset.
@@ -592,8 +599,11 @@ mod tests {
         assert!(matches!(err, CliError::AgentNotRunning(_)));
         #[cfg(not(feature = "gui"))]
         assert_eq!(err.exit_code(), 3);
-        let (_, monitor) = run_args(&["--socket", "/x.sock", "monitor"])?;
-        assert_eq!(monitor.err().ok_or("succeeded")?.exit_code(), 3);
+        #[cfg(not(feature = "gui"))]
+        {
+            let (_, monitor) = run_args(&["--socket", "/x.sock", "monitor"])?;
+            assert_eq!(monitor.err().ok_or("succeeded")?.exit_code(), 3);
+        }
         Ok(())
     }
 

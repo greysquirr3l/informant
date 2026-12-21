@@ -316,19 +316,25 @@ fn status_and_mode_talk_to_the_agent() -> R {
 
 #[test]
 fn only_agent_backed_commands_need_xdg_runtime_dir() -> R {
+    // The monitor window fetches its snapshot, live feed and rules from the
+    // agent, so with the `gui` feature it needs a socket; without it the
+    // rebuild hint is the whole story.
     let out = informant()?
         .env_remove("XDG_RUNTIME_DIR")
         .arg("monitor")
         .output()?;
-    assert_eq!(out.status.code(), Some(3));
     let err = String::from_utf8(out.stderr)?;
-    // The monitor window plugs in with the `gui` feature; without it the
-    // rebuild hint is the whole story.
     #[cfg(feature = "gui")]
-    assert!(err.contains("not wired up"), "{err}");
+    {
+        assert_eq!(out.status.code(), Some(4));
+        assert!(err.contains("XDG_RUNTIME_DIR"), "{err}");
+    }
     #[cfg(not(feature = "gui"))]
-    assert!(err.contains("rebuild with"), "{err}");
-    assert!(!err.contains("XDG_RUNTIME_DIR"), "{err}");
+    {
+        assert_eq!(out.status.code(), Some(3));
+        assert!(err.contains("rebuild with"), "{err}");
+        assert!(!err.contains("XDG_RUNTIME_DIR"), "{err}");
+    }
 
     // The prompt window fetches its view from the agent, so with the `gui`
     // feature it needs a socket; without it the rebuild hint still prints.

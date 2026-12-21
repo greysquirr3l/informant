@@ -1,0 +1,1125 @@
+//! The monitor window's shell state: document, event window, tabs, the live
+//! feed and every action wired to the pure HTML renderer.
+//!
+//! The document is re-rendered from a pure HTML string on discrete UI changes
+//! (tab switch, search commit, selection, rule edits); live event batches only
+//! touch the native list model and the header summary so typing is never
+//! interrupted. All I/O runs on GPUI's background executor as blocking
+//! `AgentClient` and SQLite calls; this process never starts tokio.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+
+use gpui::{
+    App, AppContext as _, Context, Entity, Render, Subscription, Task, WeakEntity, Window, div,
+    prelude::*,
+};
+use sparklemotion::adapters::primary::document::{DocumentEvent, DomEventKind, HtmlDocument};
+use sparklemotion::domain::ids::NodeId;
+
+use super::super::blocklists::BlocklistsView;
+use super::super::theme::{Theme, ThemeMode};
+use super::client::{self, HistoryOutcome};
+use super::html::{self, DaemonState, ShellRender, Tab};
+use super::list::ConnectionsList;
+use super::live::{LiveBatch, LiveFeed, LiveSink};
+use crate::application::connections_model::ConnectionsModel;
+use crate::application::connections_vm::FilterKey;
+use crate::application::connections_vm::{rule_for_event, rule_to_dto};
+use crate::application::ipc::{Request, SnapshotDto};
+use crate::application::query_events::Cursor;
+use crate::domain::rule::Rule;
+use crate::domain::search::{GroupBy, Query};
+use crate::domain::value::{RuleDuration, Verdict};
+
+/// Most outstanding background command tasks kept at once.
+const MAX_TASKS: usize = 16;
+
+/// What a completed agent command should update on success.
+#[derive(Debug, Clone)]
+enum CommandEffect {
+    /// A `SetMode` command; the payload is the new mode string.
+    Mode(String),
+    /// A rule mutation; reload the rule list afterwards.
+    Rules,
+}
+
+/// The three independent results the initial background load produces.
+struct InitialOutcome {
+    snapshot: Result<SnapshotDto, String>,
+    rules: Result<Vec<Rule>, String>,
+    history: Option<HistoryOutcome>,
+}
+
+/// The monitor window view: owns the document, model, native list and I/O.
+pub(super) struct ShellState {
+    live: Option<LiveFeed>,
+    page: Entity<HtmlDocument>,
+    model: Entity<ConnectionsModel>,
+    list: Entity<ConnectionsList>,
+    blocklists: Option<Entity<BlocklistsView>>,
+    socket: PathBuf,
+    mode: ThemeMode,
+    reduce_motion: bool,
+    tab: Tab,
+    daemon: DaemonState,
+    dropped_events: u64,
+    agent_mode: String,
+    loading: bool,
+    history_cursor: Option<Cursor>,
+    history_more: bool,
+    editing: Option<(String, String)>,
+    note: Option<String>,
+    tasks: VecDeque<Task<()>>,
+    subscriptions: Vec<Subscription>,
+}
+
+impl std::fmt::Debug for ShellState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShellState")
+            .field("tab", &self.tab)
+            .field("daemon", &self.daemon)
+            .field("loading", &self.loading)
+            .field("note", &self.note)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ShellState {
+    /// Build the live monitor for `socket` and start its background I/O.
+    pub(super) fn new(
+        page: Entity<HtmlDocument>,
+        socket: PathBuf,
+        mode: ThemeMode,
+        reduce_motion: bool,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let model = cx.new(|_| ConnectionsModel::new());
+        let weak = cx.weak_entity();
+        let list = cx.new(|cx| ConnectionsList::new(model.clone(), weak, theme, cx));
+        let mut state = Self {
+            live: None,
+            page,
+            model,
+            list,
+            blocklists: None,
+            socket,
+            mode,
+            reduce_motion,
+            tab: Tab::Connections,
+            daemon: DaemonState::Offline,
+            dropped_events: 0,
+            agent_mode: crate::application::ipc::mode::ALERT.to_owned(),
+            loading: true,
+            history_cursor: None,
+            history_more: false,
+            editing: None,
+            note: None,
+            tasks: VecDeque::new(),
+            subscriptions: Vec::new(),
+        };
+        state.wire_page(cx);
+        state.start_live(cx);
+        state.start_initial_load(cx);
+        state.render_page(cx);
+        state
+    }
+
+    /// A shell with no I/O or feed, used by headless tests to mount the real
+    /// list and document.
+    #[cfg(test)]
+    pub(super) fn new_detached(
+        model: Entity<ConnectionsModel>,
+        page: Entity<HtmlDocument>,
+        mode: ThemeMode,
+        reduce_motion: bool,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let weak = cx.weak_entity();
+        let list = cx.new(|cx| ConnectionsList::new(model.clone(), weak, theme, cx));
+        let mut state = Self {
+            live: None,
+            page,
+            model,
+            list,
+            blocklists: None,
+            socket: PathBuf::from("/nonexistent/informant-t20.sock"),
+            mode,
+            reduce_motion,
+            tab: Tab::Connections,
+            daemon: DaemonState::Live,
+            dropped_events: 0,
+            agent_mode: crate::application::ipc::mode::ALERT.to_owned(),
+            loading: false,
+            history_cursor: None,
+            history_more: false,
+            editing: None,
+            note: None,
+            tasks: VecDeque::new(),
+            subscriptions: Vec::new(),
+        };
+        state.wire_page(cx);
+        state.render_page(cx);
+        state
+    }
+
+    /// Mount the native list and wire the document's selector handlers once.
+    /// Handlers and slots survive `set_html`, so this runs a single time.
+    fn wire_page(&mut self, cx: &mut Context<'_, Self>) {
+        let page = self.page.clone();
+        let list = self.list.clone();
+        if let Err(error) = page.update(cx, |page, cx| page.mount("conn-list", list, cx)) {
+            self.note = Some(format!("could not mount the connection list: {error}"));
+        }
+        if let Err(error) = self.bind_handlers(cx) {
+            self.note = Some(format!("could not wire the monitor page: {error}"));
+        }
+        let sub = cx.subscribe(
+            &page,
+            |state: &mut Self, _page, event: &DocumentEvent, cx| {
+                let message = match event {
+                    DocumentEvent::Failed(message) | DocumentEvent::Warning(message) => {
+                        Some(message.clone())
+                    }
+                    DocumentEvent::ResourceFailed(error) => Some(error.to_string()),
+                    _ => None,
+                };
+                if let Some(message) = message {
+                    state.note = Some(message);
+                    state.render_page(cx);
+                }
+            },
+        );
+        self.subscriptions.push(sub);
+    }
+
+    fn bind_handlers(&self, cx: &mut Context<'_, Self>) -> Result<(), String> {
+        let weak = cx.weak_entity();
+        let page_weak = self.page.downgrade();
+        let page = self.page.clone();
+        page.update(cx, |page, cx| -> Result<(), String> {
+            bind_navigation_handlers(page, &weak, &page_weak, cx)?;
+            bind_search_handlers(page, &weak, &page_weak, cx)?;
+            bind_list_control_handlers(page, &weak, cx)?;
+            bind_rule_handlers(page, &weak, &page_weak, cx)?;
+            Ok(())
+        })
+    }
+
+    fn start_live(&mut self, cx: &Context<'_, Self>) {
+        let feed = LiveFeed::start(self.socket.clone(), self.model.downgrade(), cx);
+        self.live = Some(feed);
+    }
+
+    fn start_initial_load(&mut self, cx: &Context<'_, Self>) {
+        let socket = self.socket.clone();
+        let history_path = client::default_history_path();
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    let snapshot = client::fetch_snapshot(&socket);
+                    let rules = client::fetch_rules(&socket);
+                    let history = history_path
+                        .map(|path| client::load_history(&path, None, client::HISTORY_PAGE_SIZE));
+                    InitialOutcome {
+                        snapshot,
+                        rules,
+                        history,
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |state, cx| state.apply_initial(outcome, cx));
+        });
+        self.keep_task(task);
+    }
+
+    fn keep_task(&mut self, task: Task<()>) {
+        while self.tasks.len() >= MAX_TASKS {
+            drop(self.tasks.pop_front());
+        }
+        self.tasks.push_back(task);
+    }
+
+    fn apply_initial(&mut self, outcome: InitialOutcome, cx: &mut Context<'_, Self>) {
+        let InitialOutcome {
+            snapshot,
+            rules,
+            history,
+        } = outcome;
+        match snapshot {
+            Ok(dto) => {
+                self.daemon = match (self.daemon, dto.daemon_online) {
+                    (DaemonState::Live, _) => DaemonState::Live,
+                    (_, true) => DaemonState::Connected,
+                    (_, false) => DaemonState::Offline,
+                };
+                self.agent_mode = dto.mode;
+            }
+            Err(error) => self.note = Some(format!("agent unavailable: {error}")),
+        }
+        self.apply_rules_state(rules, cx);
+        match history {
+            Some(HistoryOutcome::Page { rows, next }) => {
+                self.model.update(cx, |model, cx| {
+                    model.ingest_stored(rows);
+                    cx.notify();
+                });
+                self.history_cursor = next;
+                self.history_more = next.is_some();
+            }
+            Some(HistoryOutcome::Failed(error)) => {
+                self.note = Some(format!("history unavailable: {error}"));
+                self.history_more = false;
+            }
+            Some(HistoryOutcome::Empty) | None => self.history_more = false,
+        }
+        self.loading = false;
+        self.sync_model(cx);
+    }
+
+    fn apply_rules_state(&self, outcome: Result<Vec<Rule>, String>, cx: &mut Context<'_, Self>) {
+        match outcome {
+            Ok(rules) => {
+                self.model.update(cx, |model, cx| {
+                    model.set_rules_loaded(rules);
+                    cx.notify();
+                });
+            }
+            Err(reason) => {
+                self.model.update(cx, |model, cx| {
+                    model.set_rules_unavailable(reason);
+                    cx.notify();
+                });
+            }
+        }
+    }
+
+    fn load_more_history(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(path) = client::default_history_path() else {
+            self.history_more = false;
+            self.render_page(cx);
+            return;
+        };
+        let cursor = self.history_cursor.take();
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    client::load_history(&path, cursor, client::HISTORY_PAGE_SIZE)
+                })
+                .await;
+            let _ = this.update(cx, |state, cx| state.apply_history_page(outcome, cx));
+        });
+        self.keep_task(task);
+    }
+
+    fn apply_history_page(&mut self, outcome: HistoryOutcome, cx: &mut Context<'_, Self>) {
+        match outcome {
+            HistoryOutcome::Page { rows, next } => {
+                self.model.update(cx, |model, cx| {
+                    model.ingest_stored(rows);
+                    cx.notify();
+                });
+                self.history_cursor = next;
+                self.history_more = next.is_some();
+            }
+            HistoryOutcome::Empty => self.history_more = false,
+            HistoryOutcome::Failed(error) => {
+                self.note = Some(format!("history unavailable: {error}"));
+                self.history_more = false;
+            }
+        }
+        self.sync_model(cx);
+    }
+
+    /// Refresh the clock-driven view model and repaint the document.
+    fn sync_model(&self, cx: &mut Context<'_, Self>) {
+        let now = client::now_nanos();
+        let offset = client::utc_offset_secs();
+        self.model.update(cx, |model, cx| {
+            model.refresh(now, offset);
+            cx.notify();
+        });
+        self.render_page(cx);
+    }
+
+    fn render_page(&self, cx: &mut Context<'_, Self>) {
+        let vm = self.model.read(cx).vm();
+        let inspector = self.model.read(cx).inspector_vm();
+        let editing_rule = self.editing.as_ref().map(|(name, _)| name.as_str());
+        let editing_description = self
+            .editing
+            .as_ref()
+            .map_or("", |(_, description)| description.as_str());
+        let view = ShellRender {
+            tab: self.tab,
+            daemon: self.daemon,
+            dropped_events: self.dropped_events,
+            mode: &self.agent_mode,
+            vm: &vm,
+            inspector: inspector.as_ref(),
+            editing_rule,
+            editing_description,
+            history_more: self.history_more,
+            loading: self.loading,
+            note: self.note.as_deref(),
+        };
+        let html = html::document(&view, self.mode, self.reduce_motion);
+        let page = self.page.clone();
+        if let Err(error) = page.update(cx, |doc, cx| doc.set_html(&html, cx)) {
+            tracing::warn!(%error, "monitor page update failed");
+        }
+        cx.notify();
+    }
+
+    /// Keep the header summary in step with live events without replacing the
+    /// document (which would drop the search field's focus).
+    fn update_summary(&self, cx: &mut Context<'_, Self>) {
+        let summary = self.model.read(cx).vm().summary.clone();
+        let page = self.page.clone();
+        let handle = page.read(cx).handle();
+        let result = handle.update(cx, |doc| {
+            let Some(node) = doc.query_selector("#mon-summary")? else {
+                return Ok(());
+            };
+            doc.set_text(node, &summary)
+        });
+        if let Err(error) = result {
+            tracing::debug!(%error, "could not update the monitor summary");
+        }
+        cx.notify();
+    }
+
+    fn switch_tab(&mut self, tab: Tab, cx: &mut Context<'_, Self>) {
+        if self.tab == tab {
+            return;
+        }
+        self.tab = tab;
+        if tab == Tab::Blocklists {
+            self.ensure_blocklists(cx);
+        }
+        self.render_page(cx);
+    }
+
+    fn ensure_blocklists(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self.blocklists.clone() {
+            view.update(cx, BlocklistsView::reload);
+            return;
+        }
+        let socket = self.socket.clone();
+        let (mode, reduce_motion) = (self.mode, self.reduce_motion);
+        let view = cx.new(|cx| {
+            let mut view = BlocklistsView::new(socket, cx);
+            view.set_mode(mode, cx);
+            view.set_reduce_motion(reduce_motion, cx);
+            view
+        });
+        let page = self.page.clone();
+        let slot_view = view.clone();
+        if let Err(error) = page.update(cx, |page, cx| page.mount("blocklists", slot_view, cx)) {
+            self.note = Some(format!("could not mount the blocklists view: {error}"));
+        }
+        self.blocklists = Some(view);
+    }
+
+    fn apply_search(&self, text: &str, cx: &mut Context<'_, Self>) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut query = self.model.read(cx).query().clone();
+        let extra = Query::parse(trimmed);
+        query.tokens.extend(extra.tokens);
+        self.model.update(cx, |model, _| model.set_query(query));
+        self.sync_model(cx);
+    }
+
+    fn clear_search(&mut self, cx: &mut Context<'_, Self>) {
+        self.model
+            .update(cx, |model, _| model.set_query(Query::default()));
+        self.sync_model(cx);
+    }
+
+    fn remove_chip(&self, index: usize, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.remove_chip(index));
+        self.sync_model(cx);
+    }
+
+    fn toggle_filter(&self, key: FilterKey, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.toggle_filter(key));
+        self.sync_model(cx);
+    }
+
+    fn set_group_by(&self, by: GroupBy, cx: &mut Context<'_, Self>) {
+        if by == GroupBy::Country && !cfg!(feature = "geoip") {
+            return;
+        }
+        self.model.update(cx, |model, _| model.set_group_by(by));
+        self.sync_model(cx);
+    }
+
+    fn clear_focus(&mut self, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.clear_focus());
+        self.sync_model(cx);
+    }
+
+    fn clear_filters(&mut self, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.clear_filters());
+        self.sync_model(cx);
+    }
+
+    fn request_mode(&mut self, mode: &str, cx: &Context<'_, Self>) {
+        if self.agent_mode == mode {
+            return;
+        }
+        self.send(
+            cx,
+            Request::SetMode {
+                mode: mode.to_owned(),
+            },
+            CommandEffect::Mode(mode.to_owned()),
+        );
+    }
+
+    fn reload_rules(&mut self, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, cx| {
+            model.set_rules_loading();
+            cx.notify();
+        });
+        self.sync_model(cx);
+        let socket = self.socket.clone();
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let outcome = cx
+                .background_spawn(async move { client::fetch_rules(&socket) })
+                .await;
+            let _ = this.update(cx, |state, cx| {
+                state.apply_rules_state(outcome, cx);
+                state.sync_model(cx);
+            });
+        });
+        self.keep_task(task);
+    }
+
+    fn toggle_rule(&mut self, name: &str, enabled: bool, cx: &Context<'_, Self>) {
+        self.send(
+            cx,
+            Request::ToggleRule {
+                name: name.to_owned(),
+                enabled,
+            },
+            CommandEffect::Rules,
+        );
+    }
+
+    fn delete_rule(&mut self, name: &str, cx: &Context<'_, Self>) {
+        if self
+            .editing
+            .as_ref()
+            .is_some_and(|(editing, _)| editing == name)
+        {
+            self.editing = None;
+        }
+        self.send(
+            cx,
+            Request::DeleteRule {
+                name: name.to_owned(),
+            },
+            CommandEffect::Rules,
+        );
+    }
+
+    fn begin_rule_edit(&mut self, name: &str, cx: &mut Context<'_, Self>) {
+        let description = self
+            .model
+            .read(cx)
+            .rule_dto_by_name(name)
+            .map_or_else(String::new, |dto| dto.description);
+        self.editing = Some((name.to_owned(), description));
+        self.render_page(cx);
+    }
+
+    fn cancel_rule_edit(&mut self, cx: &mut Context<'_, Self>) {
+        if self.editing.take().is_some() {
+            self.render_page(cx);
+        }
+    }
+
+    fn save_rule_edit(&mut self, description: &str, cx: &mut Context<'_, Self>) {
+        let Some((name, _)) = self.editing.take() else {
+            return;
+        };
+        let Some(mut dto) = self.model.read(cx).rule_dto_by_name(&name) else {
+            self.note = Some(format!("rule {name} is no longer loaded"));
+            self.render_page(cx);
+            return;
+        };
+        description.clone_into(&mut dto.description);
+        self.send(cx, Request::SaveRule { rule: dto }, CommandEffect::Rules);
+        self.render_page(cx);
+    }
+
+    fn send(&mut self, cx: &Context<'_, Self>, request: Request, effect: CommandEffect) {
+        let socket = self.socket.clone();
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let (sent, effect, rules) = cx
+                .background_spawn(async move {
+                    let sent = client::send_command(&socket, &request);
+                    let rules = match (&sent, &effect) {
+                        (Ok(()), CommandEffect::Rules) => Some(client::fetch_rules(&socket)),
+                        _ => None,
+                    };
+                    (sent, effect, rules)
+                })
+                .await;
+            let _ = this.update(cx, |state, cx| state.apply_command(sent, effect, rules, cx));
+        });
+        self.keep_task(task);
+    }
+
+    fn apply_command(
+        &mut self,
+        sent: Result<(), String>,
+        effect: CommandEffect,
+        rules: Option<Result<Vec<Rule>, String>>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        match sent {
+            Ok(()) => {
+                self.note = None;
+                match effect {
+                    CommandEffect::Mode(mode) => self.agent_mode = mode,
+                    CommandEffect::Rules => {
+                        if let Some(outcome) = rules {
+                            self.apply_rules_state(outcome, cx);
+                        }
+                    }
+                }
+            }
+            Err(error) => self.note = Some(error),
+        }
+        self.sync_model(cx);
+    }
+
+    /// Connection row clicked: select it for the inspector.
+    pub(super) fn select_event(&self, seq: u64, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.select(Some(seq)));
+        self.sync_model(cx);
+    }
+
+    /// Focus button on a row: narrow the list to that process/domain/host/IP.
+    pub(super) fn focus_token_now(&self, token: &str, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.focus_token(token));
+        self.sync_model(cx);
+    }
+
+    /// Context-menu Allow/Deny: build the narrowest rule for the event and
+    /// send it through the agent.
+    pub(super) fn create_rule(
+        &mut self,
+        seq: u64,
+        verdict: Verdict,
+        duration: RuleDuration,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let event = self.model.read(cx).event(seq).cloned();
+        let Some(event) = event else {
+            self.note = Some("that connection is no longer available".to_owned());
+            self.render_page(cx);
+            return;
+        };
+        let now_secs = client::now_nanos().div_euclid(1_000_000_000);
+        match rule_for_event(&event, verdict, duration, now_secs) {
+            Ok(rule) => {
+                self.note = None;
+                self.send(
+                    cx,
+                    Request::SaveRule {
+                        rule: rule_to_dto(&rule),
+                    },
+                    CommandEffect::Rules,
+                );
+            }
+            Err(error) => {
+                self.note = Some(format!("could not build the rule: {error}"));
+                self.render_page(cx);
+            }
+        }
+    }
+}
+
+impl LiveSink for ShellState {
+    fn apply_live(&mut self, batch: LiveBatch, cx: &mut Context<'_, Self>) {
+        let next_daemon = match (self.daemon, batch.live) {
+            (DaemonState::Live, false) => DaemonState::Connected,
+            (_, true) => DaemonState::Live,
+            (state, false) => state,
+        };
+        let redraw = self.daemon != next_daemon || self.dropped_events != batch.dropped;
+        self.daemon = next_daemon;
+        self.dropped_events = batch.dropped;
+        if !batch.events.is_empty() {
+            let now = client::now_nanos();
+            let offset = client::utc_offset_secs();
+            self.model.update(cx, |model, cx| {
+                model.ingest_live(batch.events);
+                model.refresh(now, offset);
+                cx.notify();
+            });
+            self.update_summary(cx);
+        }
+        if redraw {
+            self.render_page(cx);
+        } else {
+            cx.notify();
+        }
+    }
+}
+
+fn bind_navigation_handlers(
+    page: &mut HtmlDocument,
+    weak: &WeakEntity<ShellState>,
+    page_weak: &WeakEntity<HtmlDocument>,
+    cx: &mut Context<'_, HtmlDocument>,
+) -> Result<(), String> {
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            ".nav-item",
+            move |event, _window, cx| {
+                let tab = dom_attr(cx, &page_weak, event.current_target, "data-tab")
+                    .and_then(|text| Tab::from_attr(&text));
+                if let Some(tab) = tab {
+                    let _ = weak.update(cx, |state, cx| state.switch_tab(tab, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            "label.mode-opt",
+            move |event, _window, cx| {
+                if let Some(mode) = dom_attr(cx, &page_weak, event.current_target, "data-mode") {
+                    let _ = weak.update(cx, |state, cx| state.request_mode(&mode, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn bind_search_handlers(
+    page: &mut HtmlDocument,
+    weak: &WeakEntity<ShellState>,
+    page_weak: &WeakEntity<HtmlDocument>,
+    cx: &mut Context<'_, HtmlDocument>,
+) -> Result<(), String> {
+    {
+        let weak = weak.clone();
+        page.on_submit(
+            "form#search-form",
+            move |event, _window, cx| {
+                if let Some(value) = submit_value(&event.kind, "q") {
+                    let _ = weak.update(cx, |state, cx| state.apply_search(&value, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let weak = weak.clone();
+        page.on_click(
+            "#search-clear",
+            move |_event, _window, cx| {
+                let _ = weak.update(cx, ShellState::clear_search);
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            ".chip-x",
+            move |event, _window, cx| {
+                let index = dom_attr(cx, &page_weak, event.current_target, "data-index")
+                    .and_then(|text| text.parse::<usize>().ok());
+                if let Some(index) = index {
+                    let _ = weak.update(cx, |state, cx| state.remove_chip(index, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            "button.fc",
+            move |event, _window, cx| {
+                let key = dom_attr(cx, &page_weak, event.current_target, "data-key")
+                    .and_then(|text| FilterKey::from_key(&text));
+                if let Some(key) = key {
+                    let _ = weak.update(cx, |state, cx| state.toggle_filter(key, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            "label.group-opt",
+            move |event, _window, cx| {
+                let disabled = dom_attr(cx, &page_weak, event.current_target, "data-disabled")
+                    .is_some_and(|text| text == "true");
+                if disabled {
+                    return;
+                }
+                let by = dom_attr(cx, &page_weak, event.current_target, "data-group")
+                    .and_then(|text| super::html::group_from_attr(&text));
+                if let Some(by) = by {
+                    let _ = weak.update(cx, |state, cx| state.set_group_by(by, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn bind_list_control_handlers(
+    page: &mut HtmlDocument,
+    weak: &WeakEntity<ShellState>,
+    cx: &mut Context<'_, HtmlDocument>,
+) -> Result<(), String> {
+    {
+        let weak = weak.clone();
+        page.on_click(
+            "#crumb-clear",
+            move |_event, _window, cx| {
+                let _ = weak.update(cx, ShellState::clear_focus);
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let weak = weak.clone();
+        page.on_click(
+            "#clear-all",
+            move |_event, _window, cx| {
+                let _ = weak.update(cx, ShellState::clear_filters);
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let weak = weak.clone();
+        page.on_click(
+            "#history-more",
+            move |_event, _window, cx| {
+                let _ = weak.update(cx, ShellState::load_more_history);
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let weak = weak.clone();
+        page.on_click(
+            "#rules-retry",
+            move |_event, _window, cx| {
+                let _ = weak.update(cx, ShellState::reload_rules);
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn bind_rule_handlers(
+    page: &mut HtmlDocument,
+    weak: &WeakEntity<ShellState>,
+    page_weak: &WeakEntity<HtmlDocument>,
+    cx: &mut Context<'_, HtmlDocument>,
+) -> Result<(), String> {
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            ".rule-toggle",
+            move |event, _window, cx| {
+                let name = dom_attr(cx, &page_weak, event.current_target, "data-rule");
+                let enabled = dom_attr(cx, &page_weak, event.current_target, "data-enabled")
+                    .is_some_and(|text| text == "true");
+                if let Some(name) = name {
+                    let _ = weak.update(cx, |state, cx| {
+                        state.toggle_rule(&name, !enabled, cx);
+                    });
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            ".rule-edit",
+            move |event, _window, cx| {
+                if let Some(name) = dom_attr(cx, &page_weak, event.current_target, "data-rule") {
+                    let _ = weak.update(cx, |state, cx| state.begin_rule_edit(&name, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let (weak, page_weak) = (weak.clone(), page_weak.clone());
+        page.on_click(
+            ".rule-delete",
+            move |event, _window, cx| {
+                if let Some(name) = dom_attr(cx, &page_weak, event.current_target, "data-rule") {
+                    let _ = weak.update(cx, |state, cx| state.delete_rule(&name, cx));
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let weak = weak.clone();
+        page.on_click(
+            ".rule-cancel",
+            move |_event, _window, cx| {
+                let _ = weak.update(cx, ShellState::cancel_rule_edit);
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let weak = weak.clone();
+        page.on_submit(
+            "form#rule-edit-form",
+            move |event, _window, cx| {
+                if let Some(description) = submit_value(&event.kind, "description") {
+                    let _ = weak.update(cx, |state, cx| {
+                        state.save_rule_edit(&description, cx);
+                    });
+                }
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Read a `data-*` attribute off the event target.
+fn dom_attr(cx: &App, page: &WeakEntity<HtmlDocument>, node: NodeId, name: &str) -> Option<String> {
+    let page = page.upgrade()?;
+    let handle = page.read(cx).handle();
+    handle.read(cx, |doc| doc.attribute(node, name).ok().flatten())
+}
+
+/// Extract one named control value from a form submission.
+fn submit_value(kind: &DomEventKind, name: &str) -> Option<String> {
+    let DomEventKind::Submit { values } = kind else {
+        return None;
+    };
+    values
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+impl Render for ShellState {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(self.page.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::IpAddr;
+
+    use gpui::{TestAppContext, VisualTestContext, px};
+
+    use super::super::probe;
+    use super::*;
+    use crate::domain::connection::EventRow;
+    use crate::domain::search::{DecidedBy, RowFacts};
+    use crate::domain::value::{Host, Port, ProcessPath, Protocol};
+
+    type R = Result<(), Box<dyn std::error::Error>>;
+
+    struct Harness {
+        state: Entity<ShellState>,
+    }
+
+    impl Render for Harness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut Context<'_, Self>,
+        ) -> impl IntoElement {
+            div().w(px(1100.0)).h(px(900.0)).child(self.state.clone())
+        }
+    }
+
+    fn fifty_thousand_model() -> Result<ConnectionsModel, Box<dyn std::error::Error>> {
+        let path: ProcessPath = "/usr/bin/curl".parse()?;
+        let host: Host = "example.com".parse()?;
+        let ip: IpAddr = "93.184.216.34".parse()?;
+        let base = 1_000_000_i64 * 1_000_000_000;
+        let mut parts = Vec::with_capacity(50_000);
+        for i in 0_i64..50_000 {
+            let verdict = if i & 1 == 0 {
+                Verdict::Allow
+            } else {
+                Verdict::Deny
+            };
+            parts.push((
+                EventRow {
+                    process: Some(path.clone()),
+                    host: Some(host.clone()),
+                    ip,
+                    port: Port(443),
+                    protocol: Protocol::Tcp,
+                    verdict,
+                    timestamp_nanos: base - i * 1_000_000,
+                },
+                RowFacts {
+                    decided_by: DecidedBy::Rule,
+                    incoming: false,
+                    country: None,
+                },
+                None,
+            ));
+        }
+        let mut model = ConnectionsModel::new();
+        model.ingest_parts(parts);
+        model.refresh(base, 0);
+        Ok(model)
+    }
+
+    fn open_list(
+        cx: &mut TestAppContext,
+    ) -> Result<(Entity<Harness>, &mut VisualTestContext), Box<dyn std::error::Error>> {
+        let model_inner = fifty_thousand_model()?;
+        let model = cx.update(|cx| cx.new(|_| model_inner));
+        let theme = Theme::load(ThemeMode::Dark)?;
+        let page = cx.update(
+            |cx| -> Result<Entity<HtmlDocument>, Box<dyn std::error::Error>> {
+                let doc = HtmlDocument::new("<!doctype html><html><body></body></html>", "", cx)?;
+                Ok(cx.new(|_| doc))
+            },
+        )?;
+        let (harness, vcx) = cx.add_window_view(move |_, cx| Harness {
+            state: cx.new(|cx| {
+                ShellState::new_detached(model, page, ThemeMode::Dark, false, &theme, cx)
+            }),
+        });
+        Ok((harness, vcx))
+    }
+
+    fn draw(vcx: &mut VisualTestContext) {
+        vcx.run_until_parked();
+        probe::reset();
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+
+    #[test]
+    fn fifty_thousand_events_build_only_a_screenful_of_rows() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_list(&mut cx)?;
+        draw(vcx);
+        let painted = probe::painted();
+        let built = probe::rows_built();
+        assert!(built > 0, "the list painted no rows");
+        assert!(built < 200, "expected a screenful of rows, built {built}");
+        let mut indices: Vec<usize> = painted.iter().map(|(index, _)| *index).collect();
+        indices.sort_unstable();
+        indices.dedup();
+        assert!(!indices.is_empty(), "no row indices recorded");
+        assert!(
+            indices.iter().all(|&index| index < 64),
+            "only the top screen should be built, got {:?}",
+            indices.get(..indices.len().min(8))
+        );
+        vcx.read(|cx| -> Result<(), Box<dyn std::error::Error>> {
+            let state = harness.read(cx).state.clone();
+            let model = state.read(cx).model.clone();
+            assert_eq!(model.read(cx).event_count(), 50_000);
+            let vm = model.read(cx).vm();
+            assert!(vm.rows.len() > 50_000, "group heading plus every event");
+            for (index, texts) in &painted {
+                let row = model
+                    .read(cx)
+                    .row_vm(*index)
+                    .ok_or("row view model for a painted index")?;
+                let expected: Vec<String> =
+                    [row.primary, row.secondary, row.detail, row.meta, row.badge]
+                        .into_iter()
+                        .filter(|text| !text.is_empty())
+                        .collect();
+                assert_eq!(
+                    texts, &expected,
+                    "row {index} painted the view model's text"
+                );
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn scrolling_moves_the_window_without_building_every_row() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_list(&mut cx)?;
+        draw(vcx);
+        let list = vcx.read(|cx| harness.read(cx).state.read(cx).list.clone());
+        vcx.update(|_window, cx| {
+            list.update(cx, |list, cx| {
+                list.scroll_to_item(40_000);
+                cx.notify();
+            });
+        });
+        draw(vcx);
+        let painted = probe::painted();
+        let built = probe::rows_built();
+        assert!(built > 0, "the scrolled list painted no rows");
+        assert!(built < 200, "scrolling built {built} rows");
+        let mut indices: Vec<usize> = painted.iter().map(|(index, _)| *index).collect();
+        indices.sort_unstable();
+        indices.dedup();
+        assert!(
+            indices.len() < 64,
+            "scrolling built {} distinct rows",
+            indices.len()
+        );
+        let max_index = indices.last().copied().unwrap_or(0);
+        assert!(
+            max_index >= 40_000,
+            "expected the window near row 40,000, got max {max_index}"
+        );
+        Ok(())
+    }
+}

@@ -5,6 +5,7 @@ pub mod assets;
 pub mod blocklists;
 pub mod blocklists_html;
 pub mod gallery;
+pub mod monitor;
 pub mod prompt;
 pub mod theme;
 
