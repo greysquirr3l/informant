@@ -8,7 +8,7 @@ use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tracing::{debug, info, warn};
 
 use crate::adapters::secondary::daemon_link::DaemonLinkAdapter;
-use crate::adapters::secondary::network_manager::NetworkManagerWatcher;
+use crate::adapters::secondary::network_manager::{NetworkError, NetworkManagerWatcher};
 use crate::application::daemon_link::{ConfigAction, DaemonLink as _, LinkError};
 use crate::application::profiles::ProfileRuleLink;
 use crate::application::prompt_notify::Notifier;
@@ -88,24 +88,31 @@ impl NetworkAutoSwitch {
     }
 }
 
-/// Start watching `NetworkManager` when the session bus connection is available.
+/// Start watching `NetworkManager` on the system bus.
 ///
-/// A missing session bus or `NetworkManager` is logged once and returns `None`;
-/// the agent keeps running without auto-switch.
+/// `connection` is the opened system bus connection or the reason it could
+/// not be opened. A missing system bus or `NetworkManager` is logged once and
+/// returns `None`; the agent keeps running without auto-switch.
 pub(crate) async fn spawn_network_auto_switch<N, W>(
     core: AgentCore<N, W>,
-    connection: Option<zbus::Connection>,
+    connection: Result<zbus::Connection, NetworkError>,
 ) -> Option<NetworkAutoSwitch>
 where
     N: Notifier + Send + Sync + 'static,
     W: AgentLauncher + Send + Sync + 'static,
 {
-    let Some(connection) = connection else {
-        debug!("session bus unavailable; profile auto-switch by network is off");
-        return None;
+    let connection = match connection {
+        Ok(connection) => connection,
+        Err(error) => {
+            warn!(%error, "profile auto-switch by network is off");
+            return None;
+        }
     };
     let (watcher, mut rx) = match NetworkManagerWatcher::start(&connection).await {
-        Ok(pair) => pair,
+        Ok(pair) => {
+            info!("profile auto-switch is watching NetworkManager on the system bus");
+            pair
+        }
         Err(error) => {
             warn!(%error, "NetworkManager unavailable; profile auto-switch by network is off");
             return None;
@@ -118,6 +125,10 @@ where
                 _ = &mut stop => break,
                 message = rx.recv() => match message {
                     Some(connection_id) => {
+                        debug!(
+                            connection = ?connection_id,
+                            "NetworkManager primary connection reported"
+                        );
                         match tokio::time::timeout(
                             AUTO_SWITCH_TIMEOUT,
                             core.inner.profiles.network_changed(connection_id),

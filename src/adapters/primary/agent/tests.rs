@@ -31,6 +31,7 @@ use crate::adapters::primary::grpc::test_support as pb;
 use crate::adapters::primary::grpc::test_support::ui_client::UiClient;
 use crate::adapters::primary::notification_actions::RawSignal;
 use crate::adapters::secondary::blocklist_store::BlocklistPaths;
+use crate::adapters::secondary::network_manager::NetworkError;
 use crate::adapters::secondary::sqlite::{Mode as SqliteMode, SqliteStore};
 use crate::application::ipc::{Envelope, Request, Response, SnapshotDto, encode_line, mode, scope};
 use crate::application::prompt_flow::{LaunchError, WindowLauncher};
@@ -191,10 +192,16 @@ impl Harness {
         let (shutdown, shutdown_rx) = oneshot::channel::<()>();
         let stream: Pin<Box<dyn Stream<Item = RawSignal> + Send + 'static>> =
             Box::pin(ReceiverStream::new(signal_rx));
+        // Integration tests stay off the host's system bus: auto-switch must
+        // degrade to off without disturbing the agent.
+        let network_bus = Err(NetworkError::SystemBus(
+            "system bus is not opened in integration tests".to_owned(),
+        ));
         let task = tokio::spawn(run_with(
             config.clone(),
             services,
             ActionWiring::Stream(stream),
+            network_bus,
             async move {
                 let _ = shutdown_rx.await;
             },

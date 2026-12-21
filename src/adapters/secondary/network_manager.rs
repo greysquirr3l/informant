@@ -1,10 +1,11 @@
-//! `NetworkManager` D-Bus watcher: reports the id of `NetworkManager`'s primary
-//! active connection, once on start and whenever it changes.
+//! `NetworkManager` D-Bus watcher on the system bus: reports the id of
+//! `NetworkManager`'s primary active connection, once on start and whenever it
+//! changes.
 //!
-//! The agent owns the watcher task and its bounded queue; a missing
-//! `NetworkManager` is reported as [`NetworkError::Unavailable`] and the caller
-//! logs it once and keeps running. No property read blocks forever: every
-//! D-Bus await is bounded by [`DBUS_TIMEOUT`].
+//! The agent owns the watcher task and its bounded queue; a missing system bus
+//! is reported as [`NetworkError::SystemBus`] and a missing `NetworkManager`
+//! as [`NetworkError::Unavailable`]; the caller logs it once and keeps running.
+//! No D-Bus call blocks forever: every await is bounded by a timeout.
 
 use std::time::Duration;
 
@@ -24,12 +25,42 @@ pub const WATCH_QUEUE: usize = 8;
 /// Upper bound for one D-Bus property read or proxy build.
 const DBUS_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// Upper bound for opening the system bus connection.
+const SYSTEM_BUS_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// Why the `NetworkManager` watcher could not start.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum NetworkError {
+    /// The system bus could not be reached in time.
+    #[error("system bus unavailable: {0}")]
+    SystemBus(String),
     /// `NetworkManager` is not on the bus, or did not answer in time.
     #[error("NetworkManager is not available: {0}")]
     Unavailable(String),
+}
+
+/// Open a connection to the D-Bus system bus, where `NetworkManager` lives.
+///
+/// # Errors
+/// [`NetworkError::SystemBus`] when the system bus cannot be reached or does
+/// not answer within [`SYSTEM_BUS_TIMEOUT`].
+pub async fn connect_system_bus() -> Result<Connection, NetworkError> {
+    bounded_connect(Connection::system(), SYSTEM_BUS_TIMEOUT).await
+}
+
+async fn bounded_connect<F, E>(connect: F, timeout: Duration) -> Result<Connection, NetworkError>
+where
+    F: Future<Output = Result<Connection, E>>,
+    E: std::fmt::Display,
+{
+    match tokio::time::timeout(timeout, connect).await {
+        Ok(Ok(connection)) => Ok(connection),
+        Ok(Err(error)) => Err(NetworkError::SystemBus(error.to_string())),
+        Err(_) => Err(NetworkError::SystemBus(format!(
+            "timed out after {}s",
+            timeout.as_secs()
+        ))),
+    }
 }
 
 /// Primary connection property of the `NetworkManager` manager object.
@@ -116,9 +147,10 @@ pub struct NetworkManagerWatcher {
 }
 
 impl NetworkManagerWatcher {
-    /// Connect to `NetworkManager` on `connection`, subscribe to
-    /// `PrimaryConnection` changes and return the watcher plus a bounded
-    /// receiver of connection ids (`None` when disconnected).
+    /// Connect to `NetworkManager` on `connection`, which must be a
+    /// connection to the D-Bus system bus (see [`connect_system_bus`]),
+    /// subscribe to `PrimaryConnection` changes and return the watcher plus a
+    /// bounded receiver of connection ids (`None` when disconnected).
     ///
     /// # Errors
     /// [`NetworkError::Unavailable`] when `NetworkManager` is not on the bus or
@@ -212,5 +244,52 @@ mod tests {
     fn unavailable_error_names_network_manager() {
         let error = NetworkError::Unavailable("no bus".to_owned());
         assert!(error.to_string().contains("NetworkManager"));
+    }
+
+    #[tokio::test]
+    async fn system_bus_failure_and_timeout_degrade_to_unavailable() {
+        let failed = bounded_connect(
+            std::future::ready(Err::<Connection, String>("no system bus".to_owned())),
+            DBUS_TIMEOUT,
+        )
+        .await;
+        assert!(
+            matches!(failed, Err(NetworkError::SystemBus(ref reason)) if reason.contains("no system bus")),
+            "{failed:?}"
+        );
+        let timed = bounded_connect(
+            std::future::pending::<Result<Connection, String>>(),
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(
+            matches!(timed, Err(NetworkError::SystemBus(ref reason)) if reason.contains("timed out")),
+            "{timed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn system_bus_watcher_starts_when_the_bus_is_available() {
+        // The host may have no system bus (CI): that degradation is covered
+        // above, so skip the live check when the bus cannot be reached.
+        let Ok(connection) = connect_system_bus().await else {
+            return;
+        };
+        match NetworkManagerWatcher::start(&connection).await {
+            Ok((watcher, mut rx)) => {
+                let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+                assert!(
+                    matches!(first, Ok(Some(_))),
+                    "watcher must report its initial primary connection: {first:?}"
+                );
+                watcher.shutdown().await;
+            }
+            Err(NetworkError::Unavailable(reason)) => {
+                assert!(!reason.is_empty(), "unavailable reason must be reported");
+            }
+            Err(NetworkError::SystemBus(reason)) => {
+                assert!(!reason.is_empty(), "system bus reason must be reported");
+            }
+        }
     }
 }

@@ -28,6 +28,7 @@ use crate::adapters::secondary::blocklist_rules::BlocklistRuleLink;
 use crate::adapters::secondary::blocklist_store::BlocklistStore;
 use crate::adapters::secondary::config_file::{ConfigFile, ConfigWarning};
 use crate::adapters::secondary::daemon_link::{DaemonLinkAdapter, LinkLimits};
+use crate::adapters::secondary::network_manager::{NetworkError, connect_system_bus};
 use crate::adapters::secondary::notifier::DbusNotifier;
 use crate::adapters::secondary::profiles_store::ProfilesStore;
 use crate::adapters::secondary::sqlite::{Mode as SqliteMode, SqliteStore};
@@ -161,7 +162,16 @@ pub(crate) async fn run_default(daemon_socket: &Path) -> Result<(), AgentError> 
         Err(error) => ActionWiring::Unavailable(error.to_string()),
     };
     let services = AgentServices { notifier, launcher };
-    run_with_listener(config, services, wiring, prebound, shutdown_signal()).await
+    let network_bus = connect_system_bus().await;
+    run_with_listener(
+        config,
+        services,
+        wiring,
+        network_bus,
+        prebound,
+        shutdown_signal(),
+    )
+    .await
 }
 
 /// Run the agent with explicit services and shutdown trigger. Used by the
@@ -174,6 +184,7 @@ pub(crate) async fn run_with<N, W, F>(
     config: AgentConfig,
     services: AgentServices<N, W>,
     wiring: ActionWiring,
+    network_bus: Result<zbus::Connection, NetworkError>,
     shutdown: F,
 ) -> Result<(), AgentError>
 where
@@ -181,13 +192,14 @@ where
     W: AgentLauncher + Send + Sync + 'static,
     F: Future<Output = ()>,
 {
-    run_with_listener(config, services, wiring, None, shutdown).await
+    run_with_listener(config, services, wiring, network_bus, None, shutdown).await
 }
 
 async fn run_with_listener<N, W, F>(
     config: AgentConfig,
     services: AgentServices<N, W>,
     wiring: ActionWiring,
+    network_bus: Result<zbus::Connection, NetworkError>,
     prebound: Option<UnixListener>,
     shutdown: F,
 ) -> Result<(), AgentError>
@@ -248,12 +260,6 @@ where
         link.clone(),
     );
     let (daemon_listener, ipc_listener, bound_daemon) = bind_listeners(&config, prebound)?;
-    let bus_connection = match &wiring {
-        ActionWiring::Bus(connection) => Some(connection.clone()),
-        ActionWiring::Unavailable(_) => None,
-        #[cfg(test)]
-        ActionWiring::Stream(_) => None,
-    };
     let actions = start_actions(wiring, &flow).await;
     let server = grpc::serve(daemon_listener, service, link.clone());
     let ipc_handle = ipc::serve(
@@ -270,7 +276,7 @@ where
     let tray = super::tray::spawn_tray_task(core.clone(), refresh_rx);
     #[cfg(not(feature = "tray"))]
     drop(refresh_rx);
-    let profiles_network = spawn_network_auto_switch(core.clone(), bus_connection).await;
+    let profiles_network = spawn_network_auto_switch(core.clone(), network_bus).await;
     wait_for_stop(shutdown, &quit).await;
     let handles = RunningHandles {
         ipc: ipc_handle,

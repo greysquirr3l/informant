@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use thiserror::Error;
 
@@ -185,18 +185,18 @@ pub struct ProfileSummary {
 /// enabling auto-switch (or binding the current network) can apply the binding
 /// immediately.
 #[derive(Debug)]
-pub struct ProfileService<S: ProfileStore, R: ProfileRuleLink> {
-    store: S,
+pub struct ProfileService<S: ProfileStore + Send + Sync + 'static, R: ProfileRuleLink> {
+    store: Arc<S>,
     rules: R,
     lock: tokio::sync::Mutex<()>,
     network: Mutex<Option<String>>,
 }
 
-impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
+impl<S: ProfileStore + Send + Sync + 'static, R: ProfileRuleLink> ProfileService<S, R> {
     /// Build the service from the store and the daemon rule link.
     pub fn new(store: S, rules: R) -> Self {
         Self {
-            store,
+            store: Arc::new(store),
             rules,
             lock: tokio::sync::Mutex::new(()),
             network: Mutex::new(None),
@@ -210,6 +210,31 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
             .clone()
     }
 
+    fn join_error(error: &tokio::task::JoinError) -> ProfileError {
+        ProfileError::Failed(format!("profiles file task failed: {error}"))
+    }
+
+    /// Read the store on the blocking pool: the file read must not stall the
+    /// agent's current-thread runtime.
+    async fn load(&self) -> Result<ProfileConfig, ProfileError> {
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || store.load())
+            .await
+            .map_err(|error| Self::join_error(&error))?
+            .map_err(ProfileError::from)
+    }
+
+    /// Write the store on the blocking pool: fsync of the file and its
+    /// directory must not stall prompt-deadline ticks.
+    async fn save(&self, config: &ProfileConfig) -> Result<(), ProfileError> {
+        let store = Arc::clone(&self.store);
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || store.save(&config))
+            .await
+            .map_err(|error| Self::join_error(&error))?
+            .map_err(ProfileError::from)
+    }
+
     /// Profiles, bindings, auto-switch and current network for the Profiles
     /// screen.
     ///
@@ -217,7 +242,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
     /// Fails when the profiles file cannot be read.
     pub async fn profiles(&self) -> Result<ProfilesDto, ProfileError> {
         let _guard = self.lock.lock().await;
-        let config = self.store.load()?;
+        let config = self.load().await?;
         let current = self.network_snapshot();
         Ok(to_dto(&config, current.as_deref()))
     }
@@ -249,7 +274,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
         rules: BTreeSet<RuleName>,
     ) -> Result<(), ProfileError> {
         let _guard = self.lock.lock().await;
-        let mut config = self.store.load()?;
+        let mut config = self.load().await?;
         let profile = Profile {
             name: name.clone(),
             enabled_rules: rules,
@@ -262,7 +287,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
         } else {
             config.profiles.add(profile).map_err(domain_error)?;
         }
-        self.store.save(&config)?;
+        self.save(&config).await?;
         Ok(())
     }
 
@@ -272,10 +297,10 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
     /// Fails when no profile has that name or the file cannot be written.
     pub async fn delete_profile(&self, name: &ProfileName) -> Result<(), ProfileError> {
         let _guard = self.lock.lock().await;
-        let mut config = self.store.load()?;
+        let mut config = self.load().await?;
         config.profiles.remove(name).map_err(domain_error)?;
         config.bindings.retain(|binding| &binding.profile != name);
-        self.store.save(&config)?;
+        self.save(&config).await?;
         Ok(())
     }
 
@@ -291,7 +316,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
     ) -> Result<(), ProfileError> {
         let apply_now = {
             let _guard = self.lock.lock().await;
-            let mut config = self.store.load()?;
+            let mut config = self.load().await?;
             if config.profiles.get(&profile).is_none() {
                 return Err(ProfileError::NotFound(format!("profile {profile}")));
             }
@@ -306,11 +331,11 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
             {
                 if *slot != binding {
                     *slot = binding;
-                    self.store.save(&config)?;
+                    self.save(&config).await?;
                 }
             } else {
                 config.bindings.push(binding);
-                self.store.save(&config)?;
+                self.save(&config).await?;
             }
             let enabled = config.auto_switch;
             enabled && self.network_snapshot().as_deref() == Some(connection_id.as_str())
@@ -328,7 +353,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
     /// Fails when the file cannot be read or written.
     pub async fn remove_network_binding(&self, connection_id: &str) -> Result<(), ProfileError> {
         let _guard = self.lock.lock().await;
-        let mut config = self.store.load()?;
+        let mut config = self.load().await?;
         let before = config.bindings.len();
         config
             .bindings
@@ -336,7 +361,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
         if config.bindings.len() == before {
             return Ok(());
         }
-        self.store.save(&config)?;
+        self.save(&config).await?;
         Ok(())
     }
 
@@ -349,10 +374,10 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
     pub async fn set_auto_switch(&self, enabled: bool) -> Result<(), ProfileError> {
         {
             let _guard = self.lock.lock().await;
-            let mut config = self.store.load()?;
+            let mut config = self.load().await?;
             if config.auto_switch != enabled {
                 config.auto_switch = enabled;
-                self.store.save(&config)?;
+                self.save(&config).await?;
             }
         }
         if enabled && let Some(connection_id) = self.network_snapshot() {
@@ -383,7 +408,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
     async fn switch_bound(&self, connection_id: &str) -> Result<Option<ProfileName>, ProfileError> {
         let target = {
             let _guard = self.lock.lock().await;
-            let config = self.store.load()?;
+            let config = self.load().await?;
             auto_switch_target(&config, connection_id).cloned()
         };
         let Some(name) = target else {
@@ -406,7 +431,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
     /// are needed, or [`ProfileError::Failed`] when a change fails.
     pub async fn switch(&self, name: &ProfileName) -> Result<(), ProfileError> {
         let _guard = self.lock.lock().await;
-        let mut config = self.store.load()?;
+        let mut config = self.load().await?;
         let target = config
             .profiles
             .get(name)
@@ -427,7 +452,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
         if changes.is_empty() {
             if config.profiles.active.as_ref() != Some(name) {
                 config.profiles.active = Some(name.clone());
-                self.store.save(&config)?;
+                self.save(&config).await?;
             }
             return Ok(());
         }
@@ -467,7 +492,7 @@ impl<S: ProfileStore, R: ProfileRuleLink> ProfileService<S, R> {
             }
         }
         config.profiles.active = Some(name.clone());
-        self.store.save(&config)?;
+        self.save(&config).await?;
         Ok(())
     }
 }
