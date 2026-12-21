@@ -15,7 +15,6 @@ use crate::domain::search::GroupBy;
 use crate::domain::value::Verdict;
 
 use super::super::assets::{COMPONENTS_CSS, THEME_CSS};
-use super::super::rules_html::RULES_CSS;
 use super::super::theme::ThemeMode;
 use super::chart;
 
@@ -144,7 +143,7 @@ pub(super) fn document(view: &ShellRender<'_>, mode: ThemeMode, reduce_motion: b
     let activity_css = chart::CSS;
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
-         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n{activity_css}\n{RULES_CSS}\n</style></head>\
+         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n{activity_css}\n</style></head>\
          <body class=\"{}{motion}\">\n{}</body></html>",
         mode.body_class(),
         body(view),
@@ -155,7 +154,12 @@ pub(super) fn document(view: &ShellRender<'_>, mode: ThemeMode, reduce_motion: b
 #[must_use]
 pub(super) fn body(view: &ShellRender<'_>) -> String {
     let mut out = String::with_capacity(4096);
-    out.push_str("<div class=\"mon\">");
+    let no_inspect = view.tab != Tab::Connections || view.inspector.is_none();
+    out.push_str(if no_inspect {
+        "<div class=\"mon no-inspect\">"
+    } else {
+        "<div class=\"mon\">"
+    });
     nav(&mut out, view.tab);
     header(&mut out, view);
     match view.tab {
@@ -335,10 +339,10 @@ fn search_chips(out: &mut String, view: &ShellRender<'_>) {
             escape(&label)
         );
     }
+    out.push_str("</div>");
     if let Some(extra) = total.checked_sub(MAX_VISIBLE_CHIPS).filter(|n| *n > 0) {
         let _ = write!(out, "<span class=\"chip\">+{extra}</span>");
     }
-    out.push_str("</div>");
 }
 
 fn group_by(out: &mut String, current: GroupBy, country: &CountryAvailability) {
@@ -942,6 +946,74 @@ mod tests {
             activity: chart::loading_render(),
         };
         assert!(body(&rules).contains("<gpui-view name=\"rules\"></gpui-view>"));
+    }
+
+    #[test]
+    fn every_tab_slot_ships_its_layout_rules_with_the_monitor_document() {
+        let vm = ConnectionsVm::default();
+        let country = initial_country();
+        for (tab, slot, name) in [
+            (Tab::Rules, "mon-rules", "rules"),
+            (Tab::Profiles, "mon-profiles", "profiles"),
+            (Tab::Blocklists, "mon-bl", "blocklists"),
+        ] {
+            let view = ShellRender {
+                tab,
+                daemon: DaemonState::Connected,
+                dropped_events: 0,
+                mode: crate::application::ipc::mode::ALERT,
+                vm: &vm,
+                inspector: None,
+                editing_rule: None,
+                editing_description: "",
+                country: &country,
+                history_more: false,
+                loading: false,
+                note: None,
+                activity: chart::loading_render(),
+            };
+            let html = document(&view, ThemeMode::Dark, false);
+            assert!(
+                html.contains("<div class=\"mon no-inspect\">"),
+                "tab content sits in the two-column shell"
+            );
+            assert!(
+                html.contains(&format!("<section class=\"{slot}\"")),
+                "slot {slot} markup missing"
+            );
+            assert!(
+                html.contains(&format!("<gpui-view name=\"{name}\"></gpui-view>")),
+                "slot {slot} has no mounted view"
+            );
+            assert!(
+                html.contains(&format!(".{slot} gpui-view")),
+                "slot {slot} has no gpui-view selector in the monitor document"
+            );
+            assert!(
+                html.contains("gpui-view { display: block; width: 100%; height: 100%; }"),
+                "the monitor document sizes mounted slot views"
+            );
+        }
+        let profiles = ShellRender {
+            tab: Tab::Profiles,
+            daemon: DaemonState::Connected,
+            dropped_events: 0,
+            mode: crate::application::ipc::mode::ALERT,
+            vm: &vm,
+            inspector: None,
+            editing_rule: None,
+            editing_description: "",
+            country: &country,
+            history_more: false,
+            loading: false,
+            note: None,
+            activity: chart::loading_render(),
+        };
+        let html = document(&profiles, ThemeMode::Dark, false);
+        assert!(
+            html.contains(".mon-profiles {"),
+            "the Profiles slot must carry its grid placement in the monitor document"
+        );
     }
 
     #[test]

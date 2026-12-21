@@ -9,20 +9,10 @@
  * colour transitions and the universal body.reduce-motion rule.
  */
 
-/* ---- monitor shell slot (included in the monitor document as well) ---- */
-.mon-rules {
-  grid-column: 2 / 4;
-  grid-row: 2;
-  display: flex;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-.mon-rules gpui-view { display: block; width: 100%; height: 100%; }
-
 /* ---- page frame ---- */
+html, body { height: 100%; }
 .rules-page {
-  height: 100vh;
+  height: 100%;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -54,9 +44,21 @@
   border-radius: 10px;
   min-width: 0;
 }
-.rules-bulk .btn { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
+.rules-bulk .btn { flex: none; height: 30px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
 .rules-bulk .check { gap: 8px; font-size: 12px; }
 .rules-bulk .sel { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+/* The selection controls are <button class="check">, not <label class="check">;
+   reset the native button chrome so only the SVG box paints. */
+.rules-page button.check {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.rules-page button.check:focus-visible .box { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Selection box: a button driven by aria-checked, mirroring .check:has(:checked). */
 .rules-page .check .box { width: 20px; height: 20px; border-radius: 5px; }
@@ -79,6 +81,7 @@
   flex-direction: column;
   gap: 12px;
   padding-inline-end: 8px;
+  padding-bottom: 72px;
 }
 
 /* ---- Tidy Up panel ---- */
@@ -135,7 +138,7 @@
 .rules-row .cell { min-width: 0; font-size: 12px; overflow: hidden; white-space: nowrap; }
 .rules-row .cell.num { font-variant-numeric: tabular-nums; }
 .rules-row .cell.actions { display: flex; gap: 6px; justify-content: flex-end; }
-.rules-row .cell.actions .btn { height: 26px; padding: 0 8px; font-size: 11px; border-radius: 7px; }
+.rules-row .cell.actions .btn { flex: none; height: 26px; padding: 0 8px; font-size: 11px; border-radius: 7px; }
 .rules-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .rules-name .r-name { font-weight: 600; font-size: 12px; overflow: hidden; }
 .rules-name .r-desc { color: var(--muted); font-size: 11px; overflow: hidden; }
@@ -148,7 +151,7 @@
 .rules-empty { margin: 0; padding: 14px 12px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--border); }
 
 /* ---- footer / pager ---- */
-.rules-foot { display: flex; align-items: center; gap: 10px; flex: none; }
+.rules-foot { display: flex; align-items: center; gap: 10px; flex: none; padding-inline-end: 76px; }
 .rules-foot .grow { flex: 1; }
 .rules-foot .pager-label { margin: 0; font-size: 12px; color: var(--muted); }
 
@@ -176,7 +179,7 @@
 .rule-form { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px 18px; min-width: 0; }
 .rule-dialog-head { display: flex; align-items: center; gap: 10px; }
 .rule-dialog-head h2 { margin: 0; font-size: 17px; flex: 1; }
-.rule-dialog-head .btn { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+.rule-dialog-head .btn { flex: none; height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
 .rule-error { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--deny-tint); color: var(--deny); font-size: 12px; }
 .rule-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; align-items: end; }
 .rule-grid .field, .rule-op-grid .field { width: 100%; height: 52px; }
@@ -220,9 +223,27 @@
   white-space: pre-wrap;
 }
 .rule-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
-.rule-dialog-foot .btn { height: 34px; padding: 0 14px; font-size: 13px; border-radius: 9px; }
+.rule-dialog-foot .btn { flex: none; height: 34px; padding: 0 14px; font-size: 13px; border-radius: 9px; }
 .rule-path-field { width: 100%; height: 52px; }
 .rule-path-field input { height: 34px; padding: 14px 12px 2px; font-size: 14px; }
 .rule-path-field label { top: 16px; left: 12px; font-size: 14px; }
+.rule-form > .field { width: 100%; height: 52px; }
+.rule-form > .field input { height: 34px; padding: 14px 12px 2px; font-size: 14px; }
+.rule-form > .field label { top: 16px; left: 12px; font-size: 14px; }
 .rule-grid input[readonly] { color: var(--muted); }
 .rules-fab .item:disabled { opacity: .38; cursor: default; }
+
+/* Narrow slots: rows wrap into two lines instead of clipping columns. */
+@media (max-width: 840px) {
+  .rules-row.head { display: none; }
+  .rules-row { display: flex; flex-wrap: wrap; align-items: center; row-gap: 6px; }
+  .rules-row > * { flex: none; min-width: 0; }
+  .rules-row > .cell.rules-name { flex: 1 1 120px; }
+  .rules-row > .cell:nth-child(6) { flex: 1 1 100%; }
+  .rules-row > .cell:nth-child(7),
+  .rules-row > .cell:nth-child(8) { display: none; }
+  .rules-row .cell.actions { margin-left: auto; }
+}
+@media (max-width: 560px) {
+  .rule-grid, .rule-op-grid { grid-template-columns: 1fr; }
+}

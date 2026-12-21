@@ -12,21 +12,34 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, BoxShadow, ClipboardItem, Context, Entity, FocusHandle, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, RenderOnce, SharedString, Styled, Subscription,
-    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, point, prelude::*, px,
-    uniform_list,
+    App, BoxShadow, ClipboardItem, Context, Entity, FocusHandle, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, RenderOnce, SharedString, Size, Styled,
+    Subscription, UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, point,
+    prelude::*, px, size, uniform_list,
 };
 
 #[cfg(test)]
 use super::probe;
 use super::shell::ShellState;
 use crate::application::connections_model::ConnectionsModel;
-use crate::application::connections_vm::{BadgeTone, FocusActionVm, ListRowVm, RowKind};
+use crate::application::connections_vm::{
+    BadgeTone, FocusActionVm, ListRowVm, RowColumns, RowKind, row_columns,
+};
 use crate::domain::value::{RuleDuration, Verdict};
 
 /// Fixed height of every row (group headings and events alike).
 pub(super) const ROW_HEIGHT: f32 = 36.0;
+
+/// Context menu width in logical pixels.
+const MENU_WIDTH: f32 = 224.0;
+/// Vertical padding of the menu shell (`py_1`, both sides).
+const MENU_PADDING: f32 = 8.0;
+/// Height of one menu item (`h(px(30.0))`).
+const MENU_ITEM_HEIGHT: f32 = 30.0;
+/// Height of one separator including its `my_1` margins.
+const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
+/// Minimum gap kept between the menu and the window edges.
+const MENU_MARGIN: f32 = 8.0;
 
 /// First and last visible row indices for a uniform-height list.
 ///
@@ -76,6 +89,8 @@ struct ContextMenu {
     seq: u64,
     position: Point<Pixels>,
     entries: Vec<MenuEntry>,
+    /// Keyboard-highlighted entry, set once an arrow key is pressed.
+    cursor: Option<usize>,
 }
 
 fn menu_entries(row: &ListRowVm) -> Vec<MenuEntry> {
@@ -127,6 +142,64 @@ fn menu_entries(row: &ListRowVm) -> Vec<MenuEntry> {
     entries
 }
 
+/// Height of a rendered context menu in logical pixels.
+#[must_use]
+fn menu_height(entries: &[MenuEntry]) -> f32 {
+    let items: f32 = entries
+        .iter()
+        .map(|entry| match entry {
+            MenuEntry::Separator => MENU_SEPARATOR_HEIGHT,
+            MenuEntry::Copy(..) | MenuEntry::Rule(..) => MENU_ITEM_HEIGHT,
+        })
+        .sum();
+    MENU_PADDING + items
+}
+
+/// Clamp the menu's top-left origin so the whole menu stays `margin` pixels
+/// inside `viewport`; a viewport too small pins the menu to the margin.
+#[must_use]
+fn clamp_menu_origin(
+    origin: Point<Pixels>,
+    viewport: Size<Pixels>,
+    menu: Size<Pixels>,
+    margin: f32,
+) -> Point<Pixels> {
+    let margin = px(margin);
+    let max_x = (viewport.width - menu.width - margin).max(margin);
+    let max_y = (viewport.height - menu.height - margin).max(margin);
+    point(
+        origin.x.max(margin).min(max_x),
+        origin.y.max(margin).min(max_y),
+    )
+}
+
+/// Move the keyboard highlight one selectable entry forward or backward,
+/// wrapping around and skipping separators.
+#[must_use]
+fn step_menu_cursor(entries: &[MenuEntry], current: Option<usize>, forward: bool) -> Option<usize> {
+    let len = entries.len();
+    if len == 0 {
+        return None;
+    }
+    let is_selectable = |index: usize| {
+        entries
+            .get(index)
+            .is_some_and(|entry| !matches!(entry, MenuEntry::Separator))
+    };
+    let mut index = current.unwrap_or_else(|| if forward { len - 1 } else { 0 });
+    for _ in 0..len {
+        index = if forward {
+            index.checked_add(1).filter(|&next| next < len).unwrap_or(0)
+        } else {
+            index.checked_sub(1).unwrap_or(len - 1)
+        };
+        if is_selectable(index) {
+            return Some(index);
+        }
+    }
+    None
+}
+
 /// The native list entity mounted in the shell's `gpui-view` slot.
 pub(super) struct ConnectionsList {
     model: Entity<ConnectionsModel>,
@@ -168,14 +241,62 @@ impl ConnectionsList {
                 seq,
                 position,
                 entries: menu_entries(&row),
+                cursor: None,
             });
             cx.notify();
         }
     }
 
-    fn close_menu(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn close_menu(&mut self, cx: &mut Context<'_, Self>) {
         if self.menu.take().is_some() {
             cx.notify();
+        }
+    }
+
+    /// Arrow keys move the highlight, Enter/Space activates it and Escape
+    /// dismisses the context menu while it is open.
+    fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        if self.menu.is_none() {
+            return;
+        }
+        let key = event.keystroke.key.as_str();
+        match key {
+            "escape" => self.close_menu(cx),
+            "down" | "arrowdown" | "up" | "arrowup" => {
+                let forward = matches!(key, "down" | "arrowdown");
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.cursor = step_menu_cursor(&menu.entries, menu.cursor, forward);
+                }
+                cx.notify();
+            }
+            "enter" | "space" => self.activate_entry(cx),
+            _ => {}
+        }
+    }
+
+    /// Run the highlighted menu entry and close the menu.
+    fn activate_entry(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(menu) = self.menu.take() else {
+            return;
+        };
+        let Some(entry) = menu.cursor.and_then(|index| menu.entries.get(index)) else {
+            self.menu = Some(menu);
+            return;
+        };
+        match entry {
+            MenuEntry::Copy(_, text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                cx.notify();
+            }
+            MenuEntry::Rule(_, verdict, duration) => {
+                let shell = self.shell.clone();
+                let (verdict, duration) = (*verdict, *duration);
+                let _ = shell.update(cx, |state, cx| {
+                    state.create_rule(menu.seq, verdict, duration, cx);
+                });
+                cx.notify();
+            }
+            MenuEntry::Separator => self.menu = Some(menu),
         }
     }
 
@@ -203,9 +324,28 @@ struct ConnectionRow {
     shell: WeakEntity<ShellState>,
     list: WeakEntity<ConnectionsList>,
     focus: FocusHandle,
+    columns: RowColumns,
 }
 
 impl ConnectionRow {
+    /// One muted, width-capped, truncating cell (detail, timestamp or group
+    /// detail). It may shrink below its cap before truncating.
+    fn muted_cell(
+        theme: &super::super::theme::Theme,
+        text: SharedString,
+        max_width: f32,
+    ) -> gpui::AnyElement {
+        div()
+            .flex_initial()
+            .max_w(px(max_width))
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(Hsla::from(theme.muted))
+            .child(text)
+            .into_any_element()
+    }
+
     fn focus_button(
         index: usize,
         focus: FocusActionVm,
@@ -241,6 +381,7 @@ impl ConnectionRow {
         primary: SharedString,
         secondary: SharedString,
         detail: SharedString,
+        columns: RowColumns,
     ) -> gpui::AnyElement {
         let theme = self.theme;
         let mut el = div()
@@ -259,7 +400,7 @@ impl ConnectionRow {
             .border_color(Hsla::from(theme.border))
             .child(
                 div()
-                    .flex_auto()
+                    .flex_initial()
                     .max_w(px(240.0))
                     .min_w_0()
                     .truncate()
@@ -275,14 +416,10 @@ impl ConnectionRow {
                     .text_xs()
                     .text_color(Hsla::from(theme.muted))
                     .child(secondary),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(Hsla::from(theme.muted))
-                    .child(detail),
             );
+        if columns.detail {
+            el = el.child(Self::muted_cell(&theme, detail, 220.0));
+        }
         if let Some(focus) = self.row.focus {
             el = el.child(Self::focus_button(self.index, focus, &theme, self.shell));
         }
@@ -296,6 +433,7 @@ impl ConnectionRow {
         detail: SharedString,
         meta: SharedString,
         badge: SharedString,
+        columns: RowColumns,
     ) -> gpui::AnyElement {
         let theme = self.theme;
         let bg = if self.row.selected {
@@ -312,7 +450,8 @@ impl ConnectionRow {
         let seq = self.row.seq;
         let shell = self.shell.clone();
         let list = self.list;
-        let focus = self.focus;
+        let focus_left = self.focus.clone();
+        let focus_right = self.focus;
         let mut el = div()
             .id(("conn-row", self.index))
             .group("conn-row")
@@ -330,21 +469,25 @@ impl ConnectionRow {
             .cursor_pointer()
             .hover(|style| style.bg(Hsla::from(theme.hover)))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus, cx);
+                window.focus(&focus_left, cx);
                 if let Some(seq) = seq {
                     let _ = shell.update(cx, |state, cx| state.select_event(seq, cx));
                 }
             })
-            .on_mouse_down(MouseButton::Right, move |event: &MouseDownEvent, _, cx| {
-                if let Some(seq) = seq {
-                    let _ = list.update(cx, |state, cx| {
-                        state.open_menu(seq, event.position, cx);
-                    });
-                }
-            })
+            .on_mouse_down(
+                MouseButton::Right,
+                move |event: &MouseDownEvent, window, cx| {
+                    window.focus(&focus_right, cx);
+                    if let Some(seq) = seq {
+                        let _ = list.update(cx, |state, cx| {
+                            state.open_menu(seq, event.position, cx);
+                        });
+                    }
+                },
+            )
             .child(
                 div()
-                    .flex_auto()
+                    .flex_initial()
                     .max_w(px(190.0))
                     .min_w_0()
                     .truncate()
@@ -360,26 +503,14 @@ impl ConnectionRow {
                     .text_sm()
                     .text_color(Hsla::from(theme.muted))
                     .child(secondary),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(88.0))
-                    .truncate()
-                    .text_xs()
-                    .text_color(Hsla::from(theme.muted))
-                    .child(detail),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(104.0))
-                    .truncate()
-                    .text_xs()
-                    .text_color(Hsla::from(theme.muted))
-                    .child(meta),
             );
-        if !badge.is_empty() {
+        if columns.detail {
+            el = el.child(Self::muted_cell(&theme, detail, 88.0));
+        }
+        if columns.meta {
+            el = el.child(Self::muted_cell(&theme, meta, 104.0));
+        }
+        if columns.badge && !badge.is_empty() {
             el = el.child(Self::badge_chip(
                 badge,
                 Hsla::from(badge_plate),
@@ -432,21 +563,24 @@ impl RenderOnce for ConnectionRow {
                 badge.clone(),
             ],
         );
+        let columns = this.columns;
         let _ = window;
         match this.row.kind {
-            RowKind::Group => this.group_row(primary, secondary, detail),
-            RowKind::Event => this.event_row(primary, secondary, detail, meta, badge),
+            RowKind::Group => this.group_row(primary, secondary, detail, columns),
+            RowKind::Event => this.event_row(primary, secondary, detail, meta, badge, columns),
         }
     }
 }
 
 impl Render for ConnectionsList {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme;
         let model = self.model.clone();
         let shell = self.shell.clone();
         let list = cx.weak_entity();
         let focus = self.focus.clone();
+        let inspector = self.model.read(cx).inspector_vm().is_some();
+        let columns = row_columns(window.viewport_size().width.as_f32(), inspector);
         let item_count = self.model.read(cx).vm().rows.len();
         let rows = uniform_list("conn-rows", item_count, move |range, _window, cx| {
             let model = model.read(cx);
@@ -460,6 +594,7 @@ impl Render for ConnectionsList {
                         shell: shell.clone(),
                         list: list.clone(),
                         focus: focus.clone(),
+                        columns,
                     });
                 }
             }
@@ -474,18 +609,34 @@ impl Render for ConnectionsList {
             .size_full()
             .min_h_0()
             .min_w_0()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                this.on_key(event, cx);
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                    this.close_menu(cx);
+                }),
+            )
             .child(rows);
 
         if let Some(menu) = &self.menu {
             let menu_children = self.menu_children(menu, cx);
+            let menu_size = size(px(MENU_WIDTH), px(menu_height(&menu.entries)));
+            let origin = clamp_menu_origin(
+                menu.position,
+                window.viewport_size(),
+                menu_size,
+                MENU_MARGIN,
+            );
             root = root.child(deferred(
-                anchored().position(menu.position).child(
+                anchored().position(origin).child(
                     div()
                         .id("conn-context-menu")
                         .occlude()
                         .flex()
                         .flex_col()
-                        .w(px(224.0))
+                        .w(px(MENU_WIDTH))
                         .py_1()
                         .rounded(px(10.0))
                         .border_1()
@@ -530,10 +681,16 @@ impl ConnectionsList {
                     let text = text.clone();
                     let list = list.clone();
                     out.push(
-                        menu_item(&theme, index, label, move |cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                            let _ = list.update(cx, Self::close_menu);
-                        })
+                        menu_item(
+                            &theme,
+                            index,
+                            label,
+                            menu.cursor == Some(index),
+                            move |cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                let _ = list.update(cx, Self::close_menu);
+                            },
+                        )
                         .into_any_element(),
                     );
                 }
@@ -543,12 +700,18 @@ impl ConnectionsList {
                     let list = list.clone();
                     let shell = shell.clone();
                     out.push(
-                        menu_item(&theme, index, label, move |cx| {
-                            let _ = list.update(cx, Self::close_menu);
-                            let _ = shell.update(cx, |state, cx| {
-                                state.create_rule(seq, verdict, duration, cx);
-                            });
-                        })
+                        menu_item(
+                            &theme,
+                            index,
+                            label,
+                            menu.cursor == Some(index),
+                            move |cx| {
+                                let _ = list.update(cx, Self::close_menu);
+                                let _ = shell.update(cx, |state, cx| {
+                                    state.create_rule(seq, verdict, duration, cx);
+                                });
+                            },
+                        )
                         .into_any_element(),
                     );
                 }
@@ -562,10 +725,11 @@ fn menu_item<A: Fn(&mut App) + 'static>(
     theme: &super::super::theme::Theme,
     index: usize,
     label: &'static str,
+    selected: bool,
     action: A,
 ) -> impl IntoElement + use<A> {
     let action = Rc::new(action);
-    div()
+    let mut item = div()
         .id(("menu-item", index))
         .flex()
         .items_center()
@@ -577,7 +741,11 @@ fn menu_item<A: Fn(&mut App) + 'static>(
         .text_color(Hsla::from(theme.text))
         .hover(|style| style.bg(Hsla::from(theme.hover)))
         .child(SharedString::from(label))
-        .on_mouse_down(MouseButton::Left, move |_, _, cx| action(cx))
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| action(cx));
+    if selected {
+        item = item.bg(Hsla::from(theme.accent_tint));
+    }
+    item
 }
 
 #[cfg(test)]
@@ -643,5 +811,53 @@ mod tests {
             .count();
         assert_eq!(copies, 3);
         assert_eq!(rules, 6);
+    }
+
+    #[test]
+    fn keyboard_cursor_skips_separators_and_wraps() {
+        let entries = vec![
+            MenuEntry::Copy("Copy host", "example.com".into()),
+            MenuEntry::Separator,
+            MenuEntry::Rule("Allow", Verdict::Allow, RuleDuration::Always),
+        ];
+        assert_eq!(step_menu_cursor(&entries, None, true), Some(0));
+        assert_eq!(step_menu_cursor(&entries, Some(0), true), Some(2));
+        assert_eq!(step_menu_cursor(&entries, Some(2), true), Some(0));
+        assert_eq!(step_menu_cursor(&entries, None, false), Some(2));
+        assert_eq!(step_menu_cursor(&entries, Some(2), false), Some(0));
+        assert_eq!(step_menu_cursor(&[], None, true), None);
+        assert_eq!(step_menu_cursor(&[MenuEntry::Separator], None, true), None);
+    }
+
+    #[test]
+    fn context_menu_stays_inside_the_viewport() {
+        let viewport = size(px(731.0), px(600.0));
+        let menu = size(px(MENU_WIDTH), px(200.0));
+        let inside = clamp_menu_origin(point(px(100.0), px(100.0)), viewport, menu, MENU_MARGIN);
+        assert_eq!((inside.x, inside.y), (px(100.0), px(100.0)));
+        let clamped = clamp_menu_origin(point(px(720.0), px(590.0)), viewport, menu, MENU_MARGIN);
+        assert_eq!(clamped.x, px(731.0 - MENU_WIDTH - MENU_MARGIN));
+        assert_eq!(clamped.y, px(600.0 - 200.0 - MENU_MARGIN));
+        let far = clamp_menu_origin(point(px(0.0), px(0.0)), viewport, menu, MENU_MARGIN);
+        assert_eq!((far.x, far.y), (px(MENU_MARGIN), px(MENU_MARGIN)));
+        let tiny = clamp_menu_origin(
+            point(px(50.0), px(50.0)),
+            size(px(80.0), px(80.0)),
+            menu,
+            MENU_MARGIN,
+        );
+        assert_eq!((tiny.x, tiny.y), (px(MENU_MARGIN), px(MENU_MARGIN)));
+    }
+
+    #[test]
+    fn menu_height_counts_items_and_separators() {
+        let entries = vec![
+            MenuEntry::Copy("Copy host", "example.com".into()),
+            MenuEntry::Separator,
+            MenuEntry::Rule("Allow", Verdict::Allow, RuleDuration::Always),
+        ];
+        let expected = MENU_PADDING + MENU_SEPARATOR_HEIGHT + MENU_ITEM_HEIGHT + MENU_ITEM_HEIGHT;
+        assert!((menu_height(&entries) - expected).abs() < 0.001);
+        assert!((menu_height(&[]) - MENU_PADDING).abs() < 0.001);
     }
 }

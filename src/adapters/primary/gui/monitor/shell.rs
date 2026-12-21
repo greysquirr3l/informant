@@ -702,6 +702,7 @@ impl ShellState {
             return;
         }
         self.tab = tab;
+        self.list.update(cx, ConnectionsList::close_menu);
         if tab == Tab::Blocklists {
             self.ensure_blocklists(cx);
         }

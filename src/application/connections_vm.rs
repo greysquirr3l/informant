@@ -436,6 +436,61 @@ pub struct ListRowVm {
     pub seq: Option<u64>,
 }
 
+/// Optional columns painted on one event row, chosen from the window width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowColumns {
+    /// Show the transport and port detail (`tcp · 443`).
+    pub detail: bool,
+    /// Show the relative timestamp.
+    pub meta: bool,
+    /// Show the verdict badge.
+    pub badge: bool,
+}
+
+/// Monitor sidebar width in logical pixels, matching `assets/css/monitor.css`.
+const SIDEBAR_WIDTH: f32 = 196.0;
+/// Monitor inspector width in logical pixels, matching `assets/css/monitor.css`.
+const INSPECTOR_WIDTH: f32 = 336.0;
+/// Window width above which the inspector keeps its third grid column.
+const INSPECTOR_SIDE_MIN_WINDOW: f32 = 1000.0;
+/// Horizontal padding of one native row (`px_3` on both sides).
+const ROW_PADDING: f32 = 24.0;
+/// Minimum row content width that still fits app, destination, detail, time and badge.
+const ROW_FULL_MIN: f32 = 430.0;
+/// Minimum row content width that still fits app, destination, detail and badge.
+const ROW_COMPACT_MIN: f32 = 260.0;
+
+/// Choose the columns an event row can paint at `window_width` logical pixels
+/// without squeezing the application and destination out of view.
+///
+/// `inspector` is true when a connection is selected, because the inspector
+/// keeps its side column only on wide windows and otherwise stacks below.
+#[must_use]
+pub const fn row_columns(window_width: f32, inspector: bool) -> RowColumns {
+    let side_inspector = inspector && window_width > INSPECTOR_SIDE_MIN_WINDOW;
+    let main = window_width - SIDEBAR_WIDTH - if side_inspector { INSPECTOR_WIDTH } else { 0.0 };
+    let content = main - ROW_PADDING;
+    if content >= ROW_FULL_MIN {
+        RowColumns {
+            detail: true,
+            meta: true,
+            badge: true,
+        }
+    } else if content >= ROW_COMPACT_MIN {
+        RowColumns {
+            detail: true,
+            meta: false,
+            badge: true,
+        }
+    } else {
+        RowColumns {
+            detail: false,
+            meta: false,
+            badge: true,
+        }
+    }
+}
+
 /// Counts shown on the filter chips, over the events passing the focus.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FilterCounts {
@@ -735,5 +790,57 @@ pub fn inactive_reason_label(reason: Option<&crate::domain::tidy::InactiveReason
         Some(InactiveReason::Disabled) => "Disabled".to_owned(),
         Some(InactiveReason::Expired) => "Expired".to_owned(),
         Some(InactiveReason::ShadowedBy(name)) => format!("Shadowed by {name}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RowColumns, row_columns};
+
+    const FULL: RowColumns = RowColumns {
+        detail: true,
+        meta: true,
+        badge: true,
+    };
+    const COMPACT: RowColumns = RowColumns {
+        detail: true,
+        meta: false,
+        badge: true,
+    };
+    const MINIMAL: RowColumns = RowColumns {
+        detail: false,
+        meta: false,
+        badge: true,
+    };
+
+    #[test]
+    fn narrow_monitor_rows_drop_meta_before_app_and_destination() {
+        assert_eq!(
+            row_columns(731.0, false),
+            FULL,
+            "audit window fits all columns"
+        );
+        assert_eq!(
+            row_columns(1100.0, true),
+            FULL,
+            "default window with inspector"
+        );
+        assert_eq!(
+            row_columns(1001.0, true),
+            FULL,
+            "just above sidebar inspector"
+        );
+        assert_eq!(row_columns(600.0, false), COMPACT, "meta goes first");
+        assert_eq!(row_columns(420.0, true), MINIMAL, "detail goes last");
+        assert_eq!(row_columns(360.0, false), MINIMAL, "badge alone survives");
+        assert!(row_columns(0.0, false).badge, "badge never disappears");
+    }
+
+    #[test]
+    fn selected_compact_window_does_not_reserve_the_side_inspector() {
+        // Below the CSS breakpoint the inspector stacks under the list, so the
+        // row keeps the width of the full main column.
+        assert_eq!(row_columns(900.0, true), FULL);
+        assert_eq!(row_columns(1000.0, true), FULL);
     }
 }

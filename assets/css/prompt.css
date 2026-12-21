@@ -7,9 +7,12 @@
  * element carries the layered shadow. Motion is the shared colour transition
  * only, covered by the universal body.reduce-motion rule in components.css.
  */
+html, body { height: 100%; }
+body { overflow-y: auto; padding-inline-end: 4px; }
 .p-card {
   position: relative;
-  margin: 28px 18px 16px;
+  max-width: 520px;
+  margin: 28px auto 16px;
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 20px;
@@ -81,8 +84,11 @@
   background: color-mix(in srgb, var(--accent) 34%, var(--panel));
 }
 .p-status {
+  min-width: 0;
+  padding-right: 86px;
   font-size: 12px;
   color: var(--muted);
+  overflow-wrap: break-word;
 }
 .p-strip {
   position: absolute;
@@ -237,13 +243,26 @@
   margin-top: 2px;
 }
 .p-actions .btn {
+  flex: none;
   min-width: 88px;
   justify-content: center;
 }
 .p-pending-menu {
-  min-width: 260px;
+  min-width: 220px;
+  max-width: 300px;
   max-height: 210px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-inline-end: 12px;
 }
+#duration-menu {
+  max-height: calc(100vh - 220px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding-inline-end: 12px;
+}
+.p-pending-menu .menu-item,
+#duration-menu .menu-item { flex: none; }
 .p-pending-item {
   align-items: flex-start;
   flex-direction: column;
@@ -251,9 +270,20 @@
   text-align: left;
 }
 .p-pending-proc {
+  min-width: 0;
+  max-width: 100%;
   font-weight: 600;
+  overflow-wrap: break-word;
 }
 .p-pending-dest {
+  min-width: 0;
+  max-width: 100%;
   font-size: 12px;
   color: var(--muted);
+  overflow-wrap: break-word;
 }
+/* Custom controls reset with `all: unset` restore the shared focus ring last. */
+.p-badge:focus-visible,
+.p-icon-btn:focus-visible,
+.p-duration:focus-visible,
+.p-scope-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

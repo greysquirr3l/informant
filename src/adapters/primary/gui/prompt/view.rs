@@ -144,7 +144,7 @@ fn badge_parts(view: &PromptView, pending: &[PendingDto]) -> (String, String) {
         .map_or_else(String::new, |badge| {
             let badge = escape_html(badge);
             format!(
-                "<button id=\"pending-badge\" class=\"p-badge\" type=\"button\" popovertarget=\"pending-menu\" style=\"anchor-name: --prompt-pending\" aria-label=\"Other pending prompts\">{badge}</button>"
+                "<button id=\"pending-badge\" class=\"p-badge\" type=\"button\" popovertarget=\"pending-menu\" aria-label=\"Other pending prompts\">{badge}</button>"
             )
         });
     let mut items = String::new();
@@ -161,7 +161,7 @@ fn badge_parts(view: &PromptView, pending: &[PendingDto]) -> (String, String) {
         );
     }
     let menu = format!(
-        "<div id=\"pending-menu\" popover class=\"menu p-menu p-pending-menu\" style=\"position-anchor: --prompt-pending\">{items}</div>"
+        "<div id=\"pending-menu\" popover class=\"menu p-menu p-pending-menu p-menu-end\" style=\"position-anchor: --prompt-head\">{items}</div>"
     );
     (badge, menu)
 }
@@ -199,7 +199,7 @@ fn scope_parts(view: &PromptView, ui: &PromptUiState) -> (String, String) {
     let shown_label = escape_html(&shown.label);
     let _ = write!(
         scope_html,
-        "<div class=\"p-scope-row\"><label class=\"p-scope\" data-scope=\"{shown_wire}\"><input type=\"radio\" name=\"p-scope\" value=\"{shown_wire}\"{}></label><button type=\"button\" class=\"p-scope-trigger\" popovertarget=\"scope-menu\" style=\"anchor-name: --prompt-scope\" aria-label=\"Choose scope\"><span>{shown_label}</span><svg viewBox=\"0 0 24 24\"><use href=\"#p-chev\"/></svg></button></div>",
+        "<div class=\"p-scope-row\"><label class=\"p-scope\" data-scope=\"{shown_wire}\"><input type=\"radio\" name=\"p-scope\" value=\"{shown_wire}\" aria-label=\"{shown_label}\"{}></label><button type=\"button\" class=\"p-scope-trigger\" popovertarget=\"scope-menu\" style=\"anchor-name: --prompt-scope\" aria-label=\"Choose scope\"><span>{shown_label}</span><svg viewBox=\"0 0 24 24\"><use href=\"#p-chev\"/></svg></button></div>",
         checked(ui.selected_scope == shown.scope)
     );
     let mut items = String::new();
@@ -294,7 +294,7 @@ pub(super) fn render_body(view: &PromptView, ui: &PromptUiState, pending: &[Pend
 </svg>\
 <div class=\"p-card\">\
 <div class=\"p-icon\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><use href=\"#p-app\"/></svg></div>\
-<header class=\"p-head\">\
+<header class=\"p-head\" style=\"anchor-name: --prompt-head\">\
 <div class=\"p-headline\"><span class=\"p-headline-text\">{headline}</span>{badge_html}</div>\
 {status_html}\
 <div class=\"p-strip\" role=\"toolbar\" aria-label=\"Prompt actions\">\

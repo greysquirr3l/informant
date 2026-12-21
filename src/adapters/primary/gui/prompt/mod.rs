@@ -30,7 +30,7 @@ pub const APP_ID: &str = "io.github.greysquirr3l.informant.prompt";
 /// Window width in logical pixels.
 pub const WINDOW_WIDTH: f32 = 440.0;
 /// Window height in logical pixels.
-pub const WINDOW_HEIGHT: f32 = 300.0;
+pub const WINDOW_HEIGHT: f32 = 380.0;
 
 /// The window title for a prompt: `Informant — <app>`.
 #[must_use]

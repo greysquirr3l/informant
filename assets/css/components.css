@@ -33,6 +33,7 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
   border-radius: 10px;
   cursor: pointer;
   font-weight: 600;
+  white-space: nowrap;
   transition: background-color .15s, translate .08s, box-shadow .08s;
 }
 .btn.tonal { background: var(--deny-tint); color: var(--deny); }
@@ -101,8 +102,6 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
   border: 1px solid var(--border);
   inset: auto;
   position: fixed;
-  top: anchor(bottom);
-  left: anchor(left);
   margin: 6px 0 0;
   background: var(--panel);
   color: var(--text);
@@ -114,6 +113,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
   flex-direction: column;
   box-shadow: 0 1px 2px var(--shadow), 0 8px 24px -6px var(--shadow);
 }
+.menu:not(.p-menu-end) { top: anchor(bottom); left: anchor(left); }
+.menu.p-menu-end { top: anchor(bottom); right: anchor(right); }
 .menu:not(:popover-open) { display: none; }
 .menu-item {
   all: unset;
@@ -198,6 +199,8 @@ input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
   stroke-dashoffset: 24;
   transition: stroke-dashoffset .3s .1s ease-in-out;
 }
+.check:focus-within .box { outline: 2px solid var(--accent); outline-offset: 2px; }
+.switch:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
 .check:has(:checked) .box { background: var(--accent); border-color: var(--accent); }
 .check:has(:checked) .box svg path { stroke-dashoffset: 0; }
 .check:hover .box, .check.is-hover .box { border-color: var(--accent); }
@@ -294,7 +297,7 @@ search.sb.collapsed:focus-within { width: 260px; }
 
 /* ---- filter chips, select-style button, active-filters bar: filters, fixture 21.
    The selected state is aria-pressed, toggled by Rust. ---- */
-.filters { display: flex; gap: 8px; align-items: center; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
 button.fc {
   all: unset;
   box-sizing: border-box;
@@ -337,7 +340,8 @@ button.sel {
   mask-image: linear-gradient(90deg, #000 85%, transparent);
 }
 .fade-row .filters { width: max-content; }
-.active-filters { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px; background: var(--accent-tint); border-radius: 8px; }
+.active-filters { display: flex; align-items: center; gap: 10px; flex: 1 1 180px; min-width: 0; height: 32px; padding: 0 12px; background: var(--accent-tint); border-radius: 8px; }
+.active-filters > span { min-width: 0; overflow: hidden; white-space: nowrap; }
 .active-filters .grow { flex: 1; }
 .active-filters a { all: unset; cursor: pointer; color: var(--accent); font-weight: 600; }
 
@@ -347,6 +351,7 @@ button.sel {
 .pager button {
   all: unset;
   box-sizing: border-box;
+  flex: none;
   display: grid;
   place-items: center;
   min-width: 32px;
@@ -463,6 +468,21 @@ button.sel {
   transition: rotate .3s cubic-bezier(.34, 1.56, .64, 1);
 }
 .fab-menu.open .fab-btn { rotate: 45deg; }
+
+/* Custom controls reset with `all: unset` restore the shared focus ring last. */
+.btn:focus-visible,
+.menu-item:focus-visible,
+.chip button:focus-visible,
+.sb .clear:focus-visible,
+button.fc:focus-visible,
+button.sel:focus-visible,
+.active-filters a:focus-visible,
+.pager button:focus-visible,
+.tabs button:focus-visible,
+.load-more:focus-visible,
+.fab-menu .item:focus-visible,
+.fab-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.menu-item:focus-visible { outline-offset: -2px; }
 
 /* ---- reduced motion. The @media block is documentation only (the document view
    never reports the preference); Rust sets body.reduce-motion and the second
