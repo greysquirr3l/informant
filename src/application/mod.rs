@@ -16,3 +16,4 @@ pub mod record_alert;
 pub mod record_event;
 pub mod set_mode;
 pub mod sync_config;
+pub mod tray_menu;

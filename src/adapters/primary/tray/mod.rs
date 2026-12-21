@@ -1,0 +1,379 @@
+//! `StatusNotifierItem` tray (the "Control Center").
+//!
+//! The menu content comes from [`crate::application::tray_menu`]; this module
+//! only renders it with ksni and forwards clicks. Clicks go through a bounded
+//! channel to one consumer task, which calls [`TrayCommands::act`] under a
+//! timeout, so a slow command never blocks the D-Bus side.
+//!
+//! When no `StatusNotifierWatcher` or host exists, [`TrayService::spawn`]
+//! returns [`TrayError::NoHost`]. The agent keeps running without a tray; the
+//! wiring in `main` logs that once through tracing.
+
+mod icons;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use ksni::menu::{RadioGroup, RadioItem, StandardItem, SubMenu};
+use ksni::{Category, MenuItem, ToolTip, TrayMethods};
+use thiserror::Error;
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+
+use crate::application::tray_menu::{
+    ActionId, Item, MenuModel, TrayCommands, TrayState, build_menu, icon_for, tooltip,
+};
+
+/// Queue depth between the D-Bus callbacks and the command consumer.
+const ACTION_QUEUE: usize = 16;
+/// How long one command may run.
+const ACT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Stable tray id.
+const TRAY_ID: &str = "io.github.greysquirr3l.informant";
+
+/// Why the tray could not start.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TrayError {
+    /// No `StatusNotifierWatcher` or host is available on the session bus.
+    #[error("no StatusNotifier host available")]
+    NoHost,
+    /// The session bus could not be reached.
+    #[error("session bus error: {0}")]
+    Bus(String),
+}
+
+impl From<ksni::Error> for TrayError {
+    fn from(err: ksni::Error) -> Self {
+        match err {
+            ksni::Error::Watcher(_) | ksni::Error::WontShow => Self::NoHost,
+            other => Self::Bus(other.to_string()),
+        }
+    }
+}
+
+/// Hands clicked actions to the consumer without ever blocking.
+#[derive(Debug, Clone)]
+pub struct ActionSink {
+    tx: mpsc::Sender<ActionId>,
+    drops: Arc<AtomicU64>,
+}
+
+impl ActionSink {
+    fn send(&self, id: ActionId) {
+        if self.tx.try_send(id).is_err() {
+            self.drops.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// The ksni tray: current state plus the sink clicks go to.
+#[derive(Debug)]
+pub struct Tray {
+    state: TrayState,
+    now: i64,
+    sink: ActionSink,
+}
+
+impl ksni::Tray for Tray {
+    const MENU_ON_ACTIVATE: bool = true;
+
+    fn id(&self) -> String {
+        TRAY_ID.to_owned()
+    }
+
+    fn title(&self) -> String {
+        "Informant".to_owned()
+    }
+
+    fn category(&self) -> Category {
+        Category::SystemServices
+    }
+
+    fn icon_name(&self) -> String {
+        icons::icon_name(icon_for(&self.state, self.now)).to_owned()
+    }
+
+    fn tool_tip(&self) -> ToolTip {
+        let (title, description) = tooltip(&self.state, self.now);
+        ToolTip {
+            icon_name: self.icon_name(),
+            icon_pixmap: Vec::new(),
+            title,
+            description,
+        }
+    }
+
+    fn menu(&self) -> Vec<MenuItem<Self>> {
+        to_ksni(&build_menu(&self.state, self.now), &self.sink)
+    }
+}
+
+/// Menu labels treat `_` as an access-key marker; `__` shows a literal one.
+fn escape_label(text: &str) -> String {
+    text.replace('_', "__")
+}
+
+/// Convert the model into ksni entries. Pure: no bus involved.
+fn to_ksni(model: &MenuModel, sink: &ActionSink) -> Vec<MenuItem<Tray>> {
+    model.items.iter().map(|item| convert(item, sink)).collect()
+}
+
+fn convert(item: &Item, sink: &ActionSink) -> MenuItem<Tray> {
+    match item {
+        Item::Label { text } => StandardItem {
+            label: escape_label(text),
+            enabled: false,
+            ..StandardItem::default()
+        }
+        .into(),
+        Item::Action { id, text, enabled } => {
+            let (sink, id) = (sink.clone(), *id);
+            StandardItem {
+                label: escape_label(text),
+                enabled: *enabled,
+                activate: Box::new(move |_| sink.send(id)),
+                ..StandardItem::default()
+            }
+            .into()
+        }
+        Item::Radio { options } => {
+            let ids: Vec<ActionId> = options.iter().map(|o| o.id).collect();
+            let sink = sink.clone();
+            RadioGroup {
+                selected: options.iter().position(|o| o.selected).unwrap_or(0),
+                select: Box::new(move |_, index| {
+                    if let Some(id) = ids.get(index) {
+                        sink.send(*id);
+                    }
+                }),
+                options: options
+                    .iter()
+                    .map(|o| RadioItem {
+                        label: escape_label(&o.text),
+                        enabled: o.enabled,
+                        ..RadioItem::default()
+                    })
+                    .collect(),
+            }
+            .into()
+        }
+        Item::Separator => MenuItem::Separator,
+        Item::Submenu {
+            text,
+            items,
+            enabled,
+        } => SubMenu {
+            label: escape_label(text),
+            enabled: *enabled,
+            submenu: items.iter().map(|i| convert(i, sink)).collect(),
+            ..SubMenu::default()
+        }
+        .into(),
+    }
+}
+
+/// A running tray and its command consumer.
+pub struct TrayService {
+    handle: ksni::Handle<Tray>,
+    consumer: JoinHandle<()>,
+    drops: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for TrayService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrayService")
+            .field("closed", &self.handle.is_closed())
+            .field("dropped_actions", &self.dropped_actions())
+            .finish_non_exhaustive()
+    }
+}
+
+impl TrayService {
+    /// Register the tray on the session bus and start the command consumer.
+    ///
+    /// # Errors
+    ///
+    /// [`TrayError::NoHost`] when no tray host is running, [`TrayError::Bus`]
+    /// when the session bus is unreachable.
+    pub async fn spawn<C>(commands: Arc<C>, state: TrayState, now: i64) -> Result<Self, TrayError>
+    where
+        C: TrayCommands + Send + 'static,
+    {
+        let (tx, mut rx) = mpsc::channel::<ActionId>(ACTION_QUEUE);
+        let drops = Arc::new(AtomicU64::new(0));
+        let sink = ActionSink {
+            tx,
+            drops: Arc::clone(&drops),
+        };
+        let handle = Tray { state, now, sink }.spawn().await?;
+        let consumer = tokio::spawn(async move {
+            while let Some(id) = rx.recv().await {
+                // A timed-out command is abandoned; the tray has no way to
+                // report it and the next click starts fresh.
+                let _ = timeout(ACT_TIMEOUT, commands.act(id)).await;
+            }
+        });
+        Ok(Self {
+            handle,
+            consumer,
+            drops,
+        })
+    }
+
+    /// Replace the shown state. `now` also refreshes relative texts such as
+    /// "N min left", so callers should refresh about once a minute while
+    /// paused.
+    pub async fn update(&self, state: TrayState, now: i64) {
+        self.handle
+            .update(move |tray| {
+                tray.state = state;
+                tray.now = now;
+            })
+            .await;
+    }
+
+    /// Clicks dropped because the queue was full.
+    #[must_use]
+    pub fn dropped_actions(&self) -> u64 {
+        self.drops.load(Ordering::Relaxed)
+    }
+
+    /// Remove the tray from the bus and stop the consumer.
+    pub async fn shutdown(self) {
+        self.handle.shutdown().await;
+        self.consumer.abort();
+        let _ = self.consumer.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::set_mode::ModeSetting;
+    use crate::application::tray_menu::DeniedItem;
+
+    type R = Result<(), Box<dyn std::error::Error>>;
+
+    fn tray(state: TrayState) -> (Tray, mpsc::Receiver<ActionId>) {
+        let (tx, rx) = mpsc::channel(ACTION_QUEUE);
+        let sink = ActionSink {
+            tx,
+            drops: Arc::new(AtomicU64::new(0)),
+        };
+        (
+            Tray {
+                state,
+                now: 0,
+                sink,
+            },
+            rx,
+        )
+    }
+
+    fn shape<T>(items: &[MenuItem<T>]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                MenuItem::Standard(s) => format!("std:{}:{}", s.label, s.enabled),
+                MenuItem::Separator => "sep".to_owned(),
+                MenuItem::Checkmark(c) => format!("check:{}", c.label),
+                MenuItem::SubMenu(s) => format!("sub:{}[{}]", s.label, shape(&s.submenu).join(",")),
+                MenuItem::RadioGroup(r) => format!("radio:{}:{}", r.options.len(), r.selected),
+            })
+            .collect()
+    }
+
+    fn model_shape(items: &[Item]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                Item::Label { text } => format!("std:{}:false", escape_label(text)),
+                Item::Action { text, enabled, .. } => {
+                    format!("std:{}:{enabled}", escape_label(text))
+                }
+                Item::Separator => "sep".to_owned(),
+                Item::Radio { options } => format!(
+                    "radio:{}:{}",
+                    options.len(),
+                    options.iter().position(|o| o.selected).unwrap_or(0)
+                ),
+                Item::Submenu { text, items, .. } => {
+                    format!(
+                        "sub:{}[{}]",
+                        escape_label(text),
+                        model_shape(items).join(",")
+                    )
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn menu_matches_the_model_in_count_and_order() {
+        let state = TrayState {
+            mode: ModeSetting::SilentDeny,
+            pending: 2,
+            recently_denied: vec![DeniedItem {
+                id: 7,
+                label: "my_app -> host:1".to_owned(),
+            }],
+            ..TrayState::default()
+        };
+        let (tray, _rx) = tray(state.clone());
+        let model = build_menu(&state, 0);
+        let converted = ksni::Tray::menu(&tray);
+        assert_eq!(converted.len(), model.items.len());
+        assert_eq!(shape(&converted), model_shape(&model.items));
+        assert!(shape(&converted).iter().any(|s| s.contains("my__app")));
+    }
+
+    #[test]
+    fn clicks_reach_the_queue_and_overflow_is_counted() -> R {
+        let (tray, mut rx) = tray(TrayState::default());
+        let menu = ksni::Tray::menu(&tray);
+        let mut tray = tray;
+        let Some(MenuItem::RadioGroup(group)) = menu.first() else {
+            return Err("radio group first".into());
+        };
+        (group.select)(&mut tray, 3);
+        assert_eq!(rx.try_recv()?, ActionId::SetMode(ModeSetting::DenyAll));
+        for _ in 0..=ACTION_QUEUE {
+            tray.sink.send(ActionId::Quit);
+        }
+        assert_eq!(tray.sink.drops.load(Ordering::Relaxed), 1);
+        Ok(())
+    }
+
+    struct Noop;
+
+    impl TrayCommands for Noop {
+        fn act(&self, _id: ActionId) -> impl Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+
+    fn assert_send<T: Send>(_: &T) {}
+
+    /// Needs no bus: the futures are built and checked for `Send`, never polled.
+    #[test]
+    fn service_futures_are_send() {
+        let spawn = TrayService::spawn(Arc::new(Noop), TrayState::default(), 0);
+        assert_send(&spawn);
+        drop(spawn);
+        let run = async {
+            let service = TrayService::spawn(Arc::new(Noop), TrayState::default(), 0).await?;
+            service.update(TrayState::default(), 1).await;
+            let _ = service.dropped_actions();
+            service.shutdown().await;
+            Ok::<(), TrayError>(())
+        };
+        assert_send(&run);
+    }
+
+    #[test]
+    fn missing_host_maps_to_no_host() {
+        assert_eq!(TrayError::from(ksni::Error::WontShow), TrayError::NoHost);
+    }
+}

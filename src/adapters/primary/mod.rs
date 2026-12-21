@@ -7,3 +7,5 @@ pub mod grpc;
 pub mod gui;
 pub mod ipc;
 pub mod notification_actions;
+#[cfg(feature = "tray")]
+pub mod tray;
