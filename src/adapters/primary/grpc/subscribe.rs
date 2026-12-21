@@ -1,12 +1,8 @@
 //! `ClientConfig` from `Subscribe` into a daemon snapshot, and our reply.
 
 use super::pb;
-use crate::application::sync_config::DaemonSnapshot;
+use crate::application::sync_config::{DaemonSnapshot, MAX_RULES};
 use crate::domain::rule::Rule;
-
-/// A daemon with more rules than this is almost certainly misbehaving; the
-/// rest are skipped and counted rather than held in memory.
-const MAX_RULES: usize = 10_000;
 
 /// Parse the announced state. Invalid rules are skipped and counted.
 pub(super) fn snapshot(config: pb::ClientConfig) -> DaemonSnapshot {
@@ -45,5 +41,33 @@ pub(super) fn reply(request: &pb::ClientConfig) -> pb::ClientConfig {
         log_level: request.log_level,
         rules: Vec::new(),
         system_firewall: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_caps_the_rule_list_at_max_rules() {
+        let good = pb::Rule {
+            name: "allow-curl".into(),
+            action: "allow".into(),
+            duration: "always".into(),
+            enabled: true,
+            operator: Some(pb::Operator {
+                r#type: "simple".into(),
+                operand: "process.path".into(),
+                data: "/usr/bin/curl".into(),
+                ..pb::Operator::default()
+            }),
+            ..pb::Rule::default()
+        };
+        let capped = snapshot(pb::ClientConfig {
+            rules: vec![good; MAX_RULES + 1],
+            ..pb::ClientConfig::default()
+        });
+        assert_eq!(capped.rules.len(), MAX_RULES);
+        assert_eq!(capped.skipped_rules, 1);
     }
 }

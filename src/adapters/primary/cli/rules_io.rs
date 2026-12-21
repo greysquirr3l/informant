@@ -8,8 +8,9 @@
 //! [`RuleFileEntry`], which keeps the file form for export, the wire form for
 //! `Request::SaveRule`, and the domain [`Rule`] that validates both.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -48,6 +49,9 @@ pub enum RuleFileError {
     /// The rule parsed but a value is not acceptable.
     #[error("rejected: {0}")]
     Invalid(#[from] DomainError),
+    /// The destination is a symlink, a non-directory or under /etc.
+    #[error("refusing to write a rule at {}", .0.display())]
+    ForbiddenPath(PathBuf),
 }
 
 /// A directory listing failed.
@@ -241,22 +245,71 @@ pub fn read_rules(path: &Path) -> Result<Vec<RuleFile>, ListError> {
         .collect())
 }
 
+/// Refuse a path that exists as a symlink; missing paths are fine.
+fn refuse_symlink(path: &Path) -> Result<(), RuleFileError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            Err(RuleFileError::ForbiddenPath(path.to_owned()))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(RuleFileError::Io(error)),
+    }
+}
+
 /// Write `entry` in the daemon's file shape as `<dir>/<name>.json`, replacing
 /// an older copy. The name is a validated `RuleName`, so it is safe as a file
 /// name.
 ///
+/// The directory is canonicalised and refused when it is under /etc; a
+/// symlink planted at the staging or target name is refused instead of
+/// followed. The staging file is opened with `create_new` (`O_CREAT|O_EXCL`),
+/// so even a symlink that appears after the check cannot redirect the write.
+///
 /// # Errors
-/// Fails on I/O or serialisation errors.
+/// Fails on I/O or serialisation errors, and with
+/// [`RuleFileError::ForbiddenPath`] for a symlinked destination.
 pub fn write_rule(dir: &Path, entry: &RuleFileEntry) -> Result<PathBuf, RuleFileError> {
     let name = entry.rule.name.as_str();
-    let target = dir.join(format!("{name}.json"));
-    let staging = dir.join(format!(".{name}.json.tmp"));
+    let canonical_dir = fs::canonicalize(dir)?;
+    if !fs::symlink_metadata(&canonical_dir)?.is_dir() || canonical_dir.starts_with("/etc") {
+        return Err(RuleFileError::ForbiddenPath(dir.to_owned()));
+    }
+    let target = canonical_dir.join(format!("{name}.json"));
+    let staging = canonical_dir.join(format!(".{name}.json.tmp"));
+    refuse_symlink(&target)?;
+    match fs::symlink_metadata(&staging) {
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => {
+            return Err(RuleFileError::ForbiddenPath(staging));
+        }
+        Ok(_) => fs::remove_file(&staging)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(RuleFileError::Io(error)),
+    }
     let mut text = serde_json::to_vec_pretty(&entry.file)?;
     text.push(b'\n');
-    let mut file = File::create(&staging)?;
-    file.write_all(&text)?;
-    file.sync_all()?;
-    fs::rename(&staging, &target)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o644)
+        .open(&staging)
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::AlreadyExists {
+                RuleFileError::ForbiddenPath(staging.clone())
+            } else {
+                RuleFileError::Io(error)
+            }
+        })?;
+    let written = (|| -> Result<(), RuleFileError> {
+        file.write_all(&text)?;
+        file.sync_all()?;
+        fs::rename(&staging, &target)?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&staging);
+    }
+    written?;
     Ok(target)
 }
 
@@ -365,5 +418,67 @@ mod tests {
     #[test]
     fn missing_path_is_a_list_error() {
         assert!(read_rules(Path::new("/nonexistent/rules")).is_err());
+    }
+
+    #[test]
+    fn write_rule_refuses_a_planted_staging_symlink() -> R {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, "untouched\n")?;
+        let entry = parse_rule(DAEMON.as_bytes())?;
+        let staging = tmp
+            .path()
+            .join(format!(".{}.json.tmp", entry.rule.name.as_str()));
+        symlink(&outside, &staging)?;
+        let result = write_rule(tmp.path(), &entry);
+        assert!(
+            matches!(result, Err(RuleFileError::ForbiddenPath(_))),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&outside)?, "untouched\n");
+        assert!(fs::symlink_metadata(&staging)?.file_type().is_symlink());
+        Ok(())
+    }
+
+    #[test]
+    fn write_rule_refuses_a_symlinked_target() -> R {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir()?;
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, "untouched\n")?;
+        let entry = parse_rule(DAEMON.as_bytes())?;
+        let target = tmp
+            .path()
+            .join(format!("{}.json", entry.rule.name.as_str()));
+        symlink(&outside, &target)?;
+        let result = write_rule(tmp.path(), &entry);
+        assert!(
+            matches!(result, Err(RuleFileError::ForbiddenPath(_))),
+            "{result:?}"
+        );
+        assert_eq!(fs::read_to_string(&outside)?, "untouched\n");
+        Ok(())
+    }
+
+    #[test]
+    fn write_rule_refuses_etc_and_replaces_a_stale_staging_file() -> R {
+        let entry = parse_rule(DAEMON.as_bytes())?;
+        assert!(matches!(
+            write_rule(Path::new("/etc"), &entry),
+            Err(RuleFileError::ForbiddenPath(_))
+        ));
+        let tmp = tempfile::tempdir()?;
+        let stale = tmp
+            .path()
+            .join(format!(".{}.json.tmp", entry.rule.name.as_str()));
+        fs::write(&stale, "stale")?;
+        write_rule(tmp.path(), &entry)?;
+        let mut names = Vec::new();
+        for entry in fs::read_dir(tmp.path())? {
+            names.push(entry?.file_name().to_string_lossy().into_owned());
+        }
+        assert_eq!(names, vec![format!("{}.json", entry.rule.name.as_str())]);
+        Ok(())
     }
 }

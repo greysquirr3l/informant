@@ -10,12 +10,17 @@
 //! and leaves the previous list intact.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::future::Future;
+use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{ETAG, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED};
 use reqwest::redirect::Policy;
 use reqwest::{Client, StatusCode};
@@ -25,6 +30,7 @@ use crate::application::blocklist_records::Validators;
 use crate::application::blocklist_refresh::{FetchError, FetchOutcome, ListFetcher};
 use crate::domain::blocklist::{
     BlocklistKind, BlocklistUrl, Entry, LineOutcome, ParseStats, parse_line,
+    resolved_addresses_public,
 };
 
 /// File the daemon loads inside each subscription directory. Its name matches
@@ -38,6 +44,61 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(120);
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Redirect hops allowed before the request is stopped.
 const MAX_REDIRECTS: usize = 5;
+/// Most bytes read into one line buffer while normalising a list. A hostname
+/// is at most 253 bytes, so a longer physical line is rejected as a whole
+/// rather than growing the buffer with the body.
+const MAX_LINE_BYTES: u64 = 64 * 1024;
+
+/// DNS lookup used by [`PublicResolver`]; a trait so tests can simulate a
+/// hostname resolving to an internal address.
+trait HostLookup: Send + Sync {
+    fn lookup(&self, host: String)
+    -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>>;
+}
+
+struct SystemLookup;
+
+impl HostLookup for SystemLookup {
+    fn lookup(
+        &self,
+        host: String,
+    ) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>> {
+        Box::pin(async move {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0)).await?;
+            Ok(addrs.map(|addr| addr.ip()).collect())
+        })
+    }
+}
+
+/// Resolver that refuses a hostname resolving to a non-public address.
+/// reqwest consults it for the initial request and every redirect hop, and
+/// connects to the addresses it approved, so a DNS answer cannot swap a
+/// public address for an internal one between check and connect.
+struct PublicResolver {
+    lookup: Arc<dyn HostLookup>,
+}
+
+/// Err unless every resolved address is public; an empty set is refused too.
+fn check_resolved(host: &str, addrs: &[IpAddr]) -> Result<(), String> {
+    if resolved_addresses_public(addrs) {
+        Ok(())
+    } else {
+        Err(format!("{host} resolves to a private or internal address"))
+    }
+}
+
+impl Resolve for PublicResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        let lookup = Arc::clone(&self.lookup);
+        Box::pin(async move {
+            let addrs = lookup.lookup(host.clone()).await?;
+            check_resolved(&host, &addrs).map_err(io::Error::other)?;
+            let resolved: Addrs = Box::new(addrs.into_iter().map(|ip| SocketAddr::new(ip, 0)));
+            Ok(resolved)
+        })
+    }
+}
 
 /// Caps applied to one download.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,11 +141,19 @@ fn client_builder(limits: FetchLimits) -> reqwest::ClientBuilder {
         .user_agent(concat!("informant/", env!("CARGO_PKG_VERSION")))
 }
 
-fn build_client(limits: FetchLimits) -> Result<Client, FetchError> {
+fn build_with_lookup(
+    limits: FetchLimits,
+    lookup: Arc<dyn HostLookup>,
+) -> Result<Client, FetchError> {
     client_builder(limits)
         .https_only(true)
+        .dns_resolver(Arc::new(PublicResolver { lookup }))
         .build()
         .map_err(|error| FetchError::Network(error.to_string()))
+}
+
+fn build_client(limits: FetchLimits) -> Result<Client, FetchError> {
+    build_with_lookup(limits, Arc::new(SystemLookup))
 }
 
 /// reqwest/rustls client that downloads and normalises blocklists.
@@ -303,11 +372,29 @@ fn write_normalised(
         .open(tmp_path)?;
     let mut line = String::new();
     let mut stats = ParseStats::default();
+    let mut discarding = false;
     loop {
         line.clear();
-        let read = reader.read_line(&mut line)?;
+        let read = reader.by_ref().take(MAX_LINE_BYTES).read_line(&mut line)?;
         if read == 0 {
             break;
+        }
+        let complete = line.ends_with('\n');
+        if discarding {
+            if complete {
+                discarding = false;
+            }
+            continue;
+        }
+        if !complete && u64::try_from(read).map_or(true, |n| n >= MAX_LINE_BYTES) {
+            // One physical line longer than the cap is rejected as a whole and
+            // its tail is discarded instead of being parsed as new lines.
+            stats.record(&LineOutcome::Invalid);
+            discarding = true;
+            if stats.would_exceed() {
+                break;
+            }
+            continue;
         }
         let outcome = parse_line(kind, &line);
         stats.record(&outcome);
@@ -548,6 +635,111 @@ mod tests {
         ] {
             assert!(raw.parse::<BlocklistUrl>().is_err(), "{raw}");
         }
+        Ok(())
+    }
+
+    /// Lookup that answers every name with a fixed address list.
+    struct StaticLookup {
+        addresses: Vec<IpAddr>,
+    }
+
+    impl HostLookup for StaticLookup {
+        fn lookup(
+            &self,
+            _host: String,
+        ) -> Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>> {
+            let addresses = self.addresses.clone();
+            Box::pin(async move { Ok(addresses) })
+        }
+    }
+
+    #[test]
+    fn resolution_check_refuses_internal_addresses() -> R {
+        let public = ["93.184.216.34".parse::<IpAddr>()?];
+        assert!(check_resolved("example.com", &public).is_ok());
+        assert!(resolved_addresses_public(&public));
+        for internal in [
+            "169.254.169.254",
+            "127.0.0.1",
+            "10.0.0.5",
+            "192.168.1.10",
+            "172.16.0.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "::ffff:127.0.0.1",
+        ] {
+            let addr = internal.parse::<IpAddr>()?;
+            let err = check_resolved("metadata.example", &[addr])
+                .err()
+                .ok_or("accepted")?;
+            assert!(err.contains("private or internal"), "{internal}: {err}");
+            assert!(!resolved_addresses_public(&[addr]), "{internal}");
+        }
+        // Default deny on an empty answer, and one bad address poisons a set.
+        assert!(check_resolved("empty.example", &[]).is_err());
+        let mixed = [
+            "93.184.216.34".parse::<IpAddr>()?,
+            "169.254.169.254".parse::<IpAddr>()?,
+        ];
+        assert!(check_resolved("mixed.example", &mixed).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_hostname_resolving_to_metadata_is_refused() -> R {
+        let resolver = PublicResolver {
+            lookup: Arc::new(StaticLookup {
+                addresses: vec!["169.254.169.254".parse()?],
+            }),
+        };
+        let name: Name = "metadata.example".parse()?;
+        let err = resolver.resolve(name).await.err().ok_or("accepted")?;
+        assert!(
+            err.to_string().contains("private or internal"),
+            "unexpected error: {err}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn fetch_through_the_public_resolver_never_reaches_metadata() -> R {
+        let tmp = tempfile::tempdir()?;
+        let limits = FetchLimits::default();
+        let client = build_with_lookup(
+            limits,
+            Arc::new(StaticLookup {
+                addresses: vec!["169.254.169.254".parse()?],
+            }),
+        )?;
+        let fetcher = BlocklistFetcher { client, limits };
+        let url = "https://metadata.example/latest/meta-data".parse::<BlocklistUrl>()?;
+        let result = fetcher
+            .fetch(
+                &url,
+                BlocklistKind::Domains,
+                &Validators::default(),
+                tmp.path(),
+            )
+            .await;
+        assert!(matches!(result, Err(FetchError::Network(_))), "{result:?}");
+        assert_eq!(dir_names(tmp.path())?, Vec::<String>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn an_over_long_line_is_rejected_without_growing_the_buffer() -> R {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let raw = dir.join("raw.txt");
+        let out = dir.join("out.txt");
+        let long = "a".repeat(usize::try_from(MAX_LINE_BYTES)? * 3);
+        fs::write(&raw, format!("{long}\ngood.example\n"))?;
+        let count = write_normalised(&raw, &out, BlocklistKind::Domains)?;
+        assert_eq!(count, 1);
+        assert_eq!(fs::read_to_string(&out)?, "good.example\n");
         Ok(())
     }
 }

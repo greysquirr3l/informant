@@ -101,23 +101,44 @@ fn open_database(
     allowed_roots: &[PathBuf],
 ) -> Result<Box<dyn CountryDatabase>, CountryUnavailable> {
     let canonical = canonical_database(configured, allowed_roots)?;
-    let metadata = std::fs::metadata(&canonical)
-        .map_err(|error| CountryUnavailable::Path(format!("{}: {error}", configured.display())))?;
-    if !metadata.is_file() {
+    let bytes = read_database_file(&canonical, configured, MAX_DATABASE_BYTES)?;
+    let reader = Reader::from_source(bytes)
+        .map_err(|error| CountryUnavailable::Database(error.to_string()))?;
+    Ok(Box::new(GeoIpDatabase { reader }))
+}
+
+/// Read the database with a hard cap on the bytes actually read. Opening the
+/// file once and wrapping it in `take` avoids the metadata-then-read race: a
+/// file that grows or is swapped after a check still cannot make the adapter
+/// allocate more than `max_bytes + 1`.
+#[cfg(feature = "geoip")]
+fn read_database_file(
+    canonical: &Path,
+    configured: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, CountryUnavailable> {
+    use std::io::Read;
+
+    let path_error = |error: std::io::Error| {
+        CountryUnavailable::Path(format!("{}: {error}", configured.display()))
+    };
+    let file = std::fs::File::open(canonical).map_err(path_error)?;
+    if !file.metadata().map_err(path_error)?.is_file() {
         return Err(CountryUnavailable::Path(format!(
             "{}: not a regular file",
             configured.display()
         )));
     }
-    if metadata.len() > MAX_DATABASE_BYTES {
+    let mut bytes = Vec::new();
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    limited.read_to_end(&mut bytes).map_err(path_error)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > max_bytes {
         return Err(CountryUnavailable::Path(format!(
-            "{}: larger than {MAX_DATABASE_BYTES} bytes",
+            "{}: larger than {max_bytes} bytes",
             configured.display()
         )));
     }
-    let reader = Reader::open_readfile(&canonical)
-        .map_err(|error| CountryUnavailable::Database(error.to_string()))?;
-    Ok(Box::new(GeoIpDatabase { reader }))
+    Ok(bytes)
 }
 
 #[cfg(feature = "geoip")]
@@ -330,6 +351,45 @@ mod tests {
             matches!(error, CountryUnavailable::Database(_)),
             "expected the reader to reject the file, got {error:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_database_is_refused_by_the_bounded_read() -> R {
+        let tmp = tempfile::tempdir()?;
+        let db = tmp.path().join("big.mmdb");
+        fs::write(&db, "0123456789")?;
+        let canonical = fs::canonicalize(&db)?;
+        let error = read_database_file(&canonical, Path::new("big.mmdb"), 8)
+            .err()
+            .ok_or("expected an error")?;
+        match error {
+            CountryUnavailable::Path(reason) => {
+                assert!(reason.contains("larger than 8 bytes"), "{reason}");
+            }
+            other => return Err(format!("expected a path error, got {other:?}").into()),
+        }
+        // A file at the cap is read whole.
+        let bytes = read_database_file(&canonical, Path::new("big.mmdb"), 10)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(bytes, b"0123456789");
+        Ok(())
+    }
+
+    #[test]
+    fn non_regular_database_is_refused() -> R {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("dir.mmdb");
+        fs::create_dir(&dir)?;
+        let error = read_database_file(&dir, Path::new("dir.mmdb"), 64)
+            .err()
+            .ok_or("expected an error")?;
+        match error {
+            CountryUnavailable::Path(reason) => {
+                assert!(reason.contains("not a regular file"), "{reason}");
+            }
+            other => return Err(format!("expected a path error, got {other:?}").into()),
+        }
         Ok(())
     }
 

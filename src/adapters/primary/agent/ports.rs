@@ -22,7 +22,7 @@ use crate::application::ipc_commands::{
 use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::{AlertLevel, AlertRecord, AlertSink};
 use crate::application::record_event::NewEvent;
-use crate::application::sync_config::{ConfigSink, DaemonSnapshot};
+use crate::application::sync_config::{ConfigSink, DaemonSnapshot, MAX_RULES};
 use crate::application::tray_menu::{ActionId, TrayCommands};
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -35,6 +35,25 @@ use super::state::{connection_from_row, event_dto, lock};
 
 /// Most alerts kept for diagnostics; the oldest leaves on overflow.
 const ALERTS_CAP: usize = 32;
+
+/// Insert or replace `rule` in the cached rule set. A new name is refused
+/// once the cache holds `cap` entries, so a stream of `ChangeRule` saves
+/// cannot grow the cache without bound. Returns whether the cache changed.
+fn upsert_rule(rules: &mut Vec<Rule>, rule: Rule, cap: usize) -> bool {
+    if let Some(slot) = rules.iter_mut().find(|cached| cached.name == rule.name) {
+        *slot = rule;
+        true
+    } else if rules.len() >= cap {
+        warn!(
+            name = rule.name.as_str(),
+            cap, "rule cache is full; the rule is not cached until the next Subscribe"
+        );
+        false
+    } else {
+        rules.push(rule);
+        true
+    }
+}
 
 fn ensure_online(
     link: &crate::adapters::secondary::daemon_link::DaemonLinkAdapter,
@@ -180,11 +199,7 @@ where
             .await
             .map_err(|error| link_error(&error))?;
         let mut rules = lock(&self.inner.rules);
-        if let Some(slot) = rules.iter_mut().find(|cached| cached.name == rule.name) {
-            *slot = rule;
-        } else {
-            rules.push(rule);
-        }
+        upsert_rule(&mut rules, rule, MAX_RULES);
         drop(rules);
         Ok(())
     }
@@ -450,7 +465,16 @@ where
                 "daemon sent rules that failed validation"
             );
         }
-        *lock(&self.inner.rules) = snapshot.rules;
+        let mut rules = snapshot.rules;
+        if rules.len() > MAX_RULES {
+            warn!(
+                sent = rules.len(),
+                cap = MAX_RULES,
+                "daemon sent more rules than the cache holds; truncating"
+            );
+            rules.truncate(MAX_RULES);
+        }
+        *lock(&self.inner.rules) = rules;
     }
 }
 
@@ -526,5 +550,49 @@ where
             ActionId::Quit => self.inner.quit.notify_one(),
         }
         self.refresh_tray();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::rule::{Operand, Operator};
+
+    type R = Result<(), Box<dyn std::error::Error>>;
+
+    fn rule(name: &str) -> Result<Rule, Box<dyn std::error::Error>> {
+        Ok(Rule {
+            name: name.parse()?,
+            description: String::new(),
+            enabled: true,
+            precedence: false,
+            nolog: false,
+            verdict: Verdict::Allow,
+            duration: "always".parse()?,
+            operator: Operator::simple(Operand::DestHost, "example.com", false)?,
+            created: 1,
+        })
+    }
+
+    #[test]
+    fn upsert_rule_caps_new_names_and_replaces_existing_ones() -> R {
+        let mut rules: Vec<Rule> = Vec::new();
+        assert!(upsert_rule(&mut rules, rule("one")?, 2));
+        assert!(upsert_rule(&mut rules, rule("two")?, 2));
+        // A third new name is refused once the cap is reached.
+        assert!(!upsert_rule(&mut rules, rule("three")?, 2));
+        assert_eq!(rules.len(), 2);
+        assert!(rules.iter().all(|cached| cached.name.as_str() != "three"));
+        // Replacing an existing name still works at the cap.
+        let mut replacement = rule("one")?;
+        replacement.enabled = false;
+        assert!(upsert_rule(&mut rules, replacement, 2));
+        assert_eq!(rules.len(), 2);
+        let one = rules
+            .iter()
+            .find(|cached| cached.name.as_str() == "one")
+            .ok_or("missing one")?;
+        assert!(!one.enabled);
+        Ok(())
     }
 }

@@ -588,3 +588,144 @@ fn rules_list_without_dir_never_falls_back_to_etc() -> R {
     assert!(err.contains("--dir"), "{err}");
     Ok(())
 }
+#[test]
+fn monitor_display_preflight_reports_clean_errors_not_a_panic() -> R {
+    let tmp = tempfile::tempdir()?;
+    let runtime = tmp.path().join("runtime");
+    std::fs::create_dir(&runtime)?;
+
+    // The gallery needs no agent socket, but still cannot open without a display.
+    let gallery = informant()?
+        .args(["monitor", "--gallery"])
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .output()?;
+    #[cfg(feature = "gui")]
+    {
+        assert_eq!(gallery.status.code(), Some(1));
+        let err = String::from_utf8(gallery.stderr)?;
+        assert!(
+            err.contains("could not open the component gallery"),
+            "{err}"
+        );
+        assert!(err.contains("no Wayland display"), "{err}");
+        assert!(!err.contains("panicked"), "{err}");
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        assert_eq!(gallery.status.code(), Some(3));
+        assert!(String::from_utf8(gallery.stderr)?.contains("rebuild with"));
+    }
+
+    // The monitor resolves its agent socket first, then refuses a missing
+    // display with a normal error instead of hanging in a headless loop.
+    let missing = informant()?
+        .arg("monitor")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env_remove("WAYLAND_DISPLAY")
+        .env_remove("WAYLAND_SOCKET")
+        .output()?;
+    #[cfg(feature = "gui")]
+    {
+        assert_eq!(missing.status.code(), Some(1));
+        let err = String::from_utf8(missing.stderr)?;
+        assert!(err.contains("could not open the monitor"), "{err}");
+        assert!(err.contains("no Wayland display"), "{err}");
+        assert!(!err.contains("panicked"), "{err}");
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        assert_eq!(missing.status.code(), Some(3));
+    }
+
+    // A traversing display name and a socket that does not exist are refused
+    // before any GPU or Wayland library is asked to open a window.
+    let bogus = informant()?
+        .arg("monitor")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("WAYLAND_DISPLAY", "../etc")
+        .env_remove("WAYLAND_SOCKET")
+        .output()?;
+    #[cfg(feature = "gui")]
+    {
+        assert_eq!(bogus.status.code(), Some(1));
+        let err = String::from_utf8(bogus.stderr)?;
+        assert!(err.contains("not a plain socket name"), "{err}");
+        assert!(!err.contains("panicked"), "{err}");
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        assert_eq!(bogus.status.code(), Some(3));
+    }
+
+    let unreachable = informant()?
+        .arg("monitor")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .env("WAYLAND_DISPLAY", "informant-no-such-wayland")
+        .env_remove("WAYLAND_SOCKET")
+        .output()?;
+    #[cfg(feature = "gui")]
+    {
+        assert_eq!(unreachable.status.code(), Some(1));
+        let err = String::from_utf8(unreachable.stderr)?;
+        assert!(
+            err.contains("cannot connect to the Wayland display"),
+            "{err}"
+        );
+        assert!(!err.contains("panicked"), "{err}");
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        assert_eq!(unreachable.status.code(), Some(3));
+    }
+    Ok(())
+}
+
+#[test]
+fn export_creates_missing_directories_and_refuses_symlinks_and_traversal() -> R {
+    let tmp = tempfile::tempdir()?;
+    let dest = tmp.path().join("nested").join("deeper");
+    assert!(!dest.exists());
+    informant()?
+        .args(["rules", "export"])
+        .arg(&dest)
+        .args(["--from", DAEMON_FIXTURES])
+        .assert()
+        .success();
+    assert!(dest.is_dir());
+    let exported = std::fs::read_dir(&dest)?.count();
+    assert_eq!(exported, 5);
+    assert!(dest.join("allow-12h-simple-usr-bin-firefox.json").is_file());
+
+    // Both a symlinked leaf and a symlinked parent are refused before
+    // anything is created through them.
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir(&outside)?;
+    let link = tmp.path().join("linked");
+    std::os::unix::fs::symlink(&outside, &link)?;
+    for target in [link.clone(), link.join("child")] {
+        let out = informant()?
+            .args(["rules", "export"])
+            .arg(&target)
+            .args(["--from", DAEMON_FIXTURES])
+            .output()?;
+        assert_eq!(out.status.code(), Some(1), "{target:?}");
+        let err = String::from_utf8(out.stderr)?;
+        assert!(err.contains("refusing to write rules under"), "{err}");
+    }
+    assert!(std::fs::read_dir(&outside)?.next().is_none());
+
+    // A `..` component is refused before the missing `sub` directory exists.
+    let traversal = tmp.path().join("sub").join("..").join("escape");
+    let out = informant()?
+        .args(["rules", "export"])
+        .arg(&traversal)
+        .args(["--from", DAEMON_FIXTURES])
+        .output()?;
+    assert_eq!(out.status.code(), Some(1));
+    let err = String::from_utf8(out.stderr)?;
+    assert!(err.contains("refusing to write rules under"), "{err}");
+    assert!(!tmp.path().join("sub").exists());
+    assert!(!tmp.path().join("escape").exists());
+    Ok(())
+}

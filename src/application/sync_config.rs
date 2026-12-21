@@ -6,6 +6,11 @@
 
 use crate::domain::rule::Rule;
 
+/// Most rules the agent keeps in its cache. A daemon with more rules than
+/// this is almost certainly misbehaving; the cache never grows past the cap,
+/// whichever path fills it (`Subscribe` or `ChangeRule`).
+pub const MAX_RULES: usize = 10_000;
+
 /// What a `Subscribe` told us.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DaemonSnapshot {

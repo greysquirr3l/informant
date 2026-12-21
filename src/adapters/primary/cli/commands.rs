@@ -12,6 +12,8 @@ use crate::adapters::primary::cli::args::{
     Cli, Command, ExportArgs, ImportArgs, ModeArgs, MonitorArgs, PauseArgs, PromptArgs,
     RulesCommand, RulesDirArgs, StatusArgs,
 };
+#[cfg(feature = "gui")]
+use crate::adapters::primary::cli::display;
 use crate::adapters::primary::cli::rules_io::{self, ListError};
 use crate::adapters::primary::ipc::socket_path;
 use crate::adapters::secondary::agent_client::{AgentClient, ClientError};
@@ -160,6 +162,10 @@ pub fn run_monitor(args: &MonitorArgs, socket: Option<PathBuf>) -> Result<(), Cl
 #[cfg(feature = "gui")]
 fn monitor_window(socket: Option<PathBuf>) -> Result<(), CliError> {
     let socket = socket_or_default(socket)?;
+    display::ensure_display().map_err(|error| CliError::Window {
+        what: "the monitor",
+        reason: error.to_string(),
+    })?;
     crate::adapters::primary::gui::monitor::run_monitor(socket).map_err(|error| CliError::Window {
         what: "the monitor",
         reason: error.to_string(),
@@ -194,6 +200,10 @@ fn prompt_window(id: crate::domain::prompt::PromptId, socket: &Path) -> Result<(
     };
     let view = crate::application::prompt_wire::prompt_view_from_dto(dto)
         .map_err(|error| CliError::BadPromptView(error.to_string()))?;
+    display::ensure_display().map_err(|error| CliError::Window {
+        what: "the prompt window",
+        reason: error.to_string(),
+    })?;
     crate::adapters::primary::gui::prompt::run_prompt(&view, socket).map_err(|error| {
         CliError::Window {
             what: "the prompt window",
@@ -212,6 +222,10 @@ const fn prompt_window(
 
 #[cfg(feature = "gui")]
 fn gallery() -> Result<(), CliError> {
+    display::ensure_display().map_err(|error| CliError::Window {
+        what: "the component gallery",
+        reason: error.to_string(),
+    })?;
     crate::adapters::primary::gui::gallery::run_gallery().map_err(|error| CliError::Window {
         what: "the component gallery",
         reason: error.to_string(),
@@ -456,6 +470,13 @@ fn rules_export(args: &ExportArgs, out: &mut impl Write) -> Result<(), CliError>
     let files = rules_io::read_rules(&args.from)?;
     let total = files.len();
     fs::create_dir_all(&dest)?;
+    let dest = fs::canonicalize(&dest).map_err(|err| CliError::BadDestination {
+        path: dest,
+        reason: err.to_string(),
+    })?;
+    if !dest.is_dir() || dest.starts_with("/etc") {
+        return Err(CliError::ForbiddenDestination(args.dest.clone()));
+    }
     let (mut written, mut failed) = (0_usize, 0_usize);
     for file in files {
         let result = file
@@ -477,9 +498,16 @@ fn rules_export(args: &ExportArgs, out: &mut impl Write) -> Result<(), CliError>
 }
 
 /// Resolve an export destination and refuse `/etc` by path or symlink and any
-/// `..` component before anything is created.
+/// `..` component before anything is created. Missing trailing directories
+/// are kept as components and created later by `create_dir_all`, so the help
+/// text ("created when missing") matches what happens while nothing is
+/// created before the checks pass.
 fn export_destination(dest: &Path) -> Result<PathBuf, CliError> {
     let refuse = || CliError::ForbiddenDestination(dest.to_owned());
+    let bad = |reason: String| CliError::BadDestination {
+        path: dest.to_owned(),
+        reason,
+    };
     if dest.as_os_str().is_empty()
         || dest
             .components()
@@ -488,34 +516,34 @@ fn export_destination(dest: &Path) -> Result<PathBuf, CliError> {
     {
         return Err(refuse());
     }
-    let parent = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let canonical_parent = fs::canonicalize(parent).map_err(|err| CliError::BadDestination {
-        path: dest.to_owned(),
-        reason: err.to_string(),
-    })?;
-    if canonical_parent.starts_with("/etc") {
-        return Err(refuse());
-    }
-    let name = dest.file_name().ok_or_else(refuse)?;
-    let resolved = canonical_parent.join(name);
-    match fs::symlink_metadata(&resolved) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(refuse()),
-        Ok(meta) if meta.is_dir() => {
-            let canonical = fs::canonicalize(&resolved)?;
-            if canonical.starts_with("/etc") {
-                return Err(refuse());
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = dest.to_owned();
+    loop {
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(refuse()),
+            Ok(meta) if meta.is_dir() => {
+                let canonical = fs::canonicalize(&current).map_err(|err| bad(err.to_string()))?;
+                if canonical.starts_with("/etc") {
+                    return Err(refuse());
+                }
+                let mut resolved = canonical;
+                for part in tail.iter().rev() {
+                    resolved.push(part);
+                }
+                return Ok(resolved);
             }
-            Ok(canonical)
+            Ok(_) => return Err(bad("not a directory".to_owned())),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(bad(err.to_string())),
         }
-        Ok(_) => Ok(resolved),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(resolved),
-        Err(err) => Err(CliError::BadDestination {
-            path: dest.to_owned(),
-            reason: err.to_string(),
-        }),
+        let Some(name) = current.file_name() else {
+            return Err(bad("no usable directory name".to_owned()));
+        };
+        tail.push(name.to_os_string());
+        current = match current.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
+            _ => PathBuf::from("."),
+        };
     }
 }
 

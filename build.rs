@@ -22,12 +22,32 @@ fn git_hash() -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
-/// Ask cargo to rerun when the commit changes. `.git/HEAD` only names the
-/// branch, so a new commit on the same branch must be caught through the
-/// resolved ref (or `packed-refs` when the ref is packed away).
+/// Resolve a path inside the repository's git dirs with `git rev-parse`,
+/// which also works in a linked worktree where `.git` is a file and the
+/// shared refs live under the main checkout's common dir.
+fn git_path(name: &str) -> Option<String> {
+    Command::new("git")
+        .args(["rev-parse", "--git-path", name])
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .and_then(|out| String::from_utf8(out.stdout).ok())
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+fn watch_if_exists(path: &str) {
+    if Path::new(path).exists() {
+        println!("cargo:rerun-if-changed={path}");
+    }
+}
+
+/// Ask cargo to rerun when the commit changes. `HEAD` only names the branch,
+/// so a new commit on the same branch must be caught through the resolved
+/// ref (or `packed-refs` when the ref is packed away).
 fn watch_git_refs() {
-    if Path::new(".git/HEAD").exists() {
-        println!("cargo:rerun-if-changed=.git/HEAD");
+    if let Some(head) = git_path("HEAD") {
+        watch_if_exists(&head);
     }
     let resolved = Command::new("git")
         .args(["rev-parse", "--symbolic-full-name", "HEAD"])
@@ -37,15 +57,15 @@ fn watch_git_refs() {
         .and_then(|out| String::from_utf8(out.stdout).ok());
     if let Some(name) = resolved {
         let name = name.trim();
-        if !name.is_empty() && name != "HEAD" {
-            let ref_path = format!(".git/{name}");
-            if Path::new(&ref_path).exists() {
-                println!("cargo:rerun-if-changed={ref_path}");
-            }
+        if !name.is_empty()
+            && name != "HEAD"
+            && let Some(ref_path) = git_path(name)
+        {
+            watch_if_exists(&ref_path);
         }
     }
-    if Path::new(".git/packed-refs").exists() {
-        println!("cargo:rerun-if-changed=.git/packed-refs");
+    if let Some(packed) = git_path("packed-refs") {
+        watch_if_exists(&packed);
     }
 }
 

@@ -39,7 +39,7 @@ impl BlocklistUrl {
 }
 
 fn is_private_v4(ip: Ipv4Addr) -> bool {
-    let [a, b, ..] = ip.octets();
+    let [a, b, c, _] = ip.octets();
     ip.is_private()
         || ip.is_loopback()
         || ip.is_link_local()
@@ -48,18 +48,36 @@ fn is_private_v4(ip: Ipv4Addr) -> bool {
         || ip.is_multicast()
         || a == 0
         || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && matches!(c, 0 | 2))
+        || (a == 192 && b == 88 && c == 99)
+        || (a == 198 && matches!(b, 18 | 19))
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
+        || a >= 240
 }
 
 fn is_private_v6(ip: Ipv6Addr) -> bool {
     if let Some(v4) = ip.to_ipv4_mapped() {
         return is_private_v4(v4);
     }
-    let first = ip.segments().first().copied().unwrap_or(0);
+    // Deprecated IPv4-compatible addresses (`::a.b.c.d`) reach the embedded
+    // IPv4 destination where a stack still routes them; refuse the block.
+    if ip.to_ipv4().is_some() {
+        return true;
+    }
+    let segments = ip.segments();
+    let first = segments.first().copied().unwrap_or(0);
+    let second = segments.get(1).copied().unwrap_or(0);
     ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         || first & 0xfe00 == 0xfc00
         || first & 0xffc0 == 0xfe80
+        || first & 0xffc0 == 0xfec0
+        || (first == 0x0064 && second == 0xff9b)
+        || first == 0x2002
+        || (first == 0x2001 && second == 0x0000)
+        || (first == 0x0100 && second == 0x0000)
 }
 
 /// Whether `ip` is loopback, private, link-local, unspecified, multicast or
@@ -69,6 +87,24 @@ fn is_private_ip(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => is_private_v4(v4),
         IpAddr::V6(v6) => is_private_v6(v6),
     }
+}
+
+/// Whether `ip` is a public unicast address: not loopback, private,
+/// link-local, unspecified, multicast or shared/CGNAT.
+///
+/// This is the address half of the blocklist SSRF guard. The fetching adapter
+/// re-checks every address a hostname resolves to with it, because a public
+/// looking name can still resolve to an internal address.
+#[must_use]
+pub fn is_public_address(ip: IpAddr) -> bool {
+    !is_private_ip(ip)
+}
+
+/// Whether a resolved address set is non-empty and every address is public.
+/// Default deny: an empty set is refused.
+#[must_use]
+pub fn resolved_addresses_public(addrs: &[IpAddr]) -> bool {
+    !addrs.is_empty() && addrs.iter().all(|ip| is_public_address(*ip))
 }
 
 /// Strict DNS-name check: ASCII labels of `[A-Za-z0-9_-]` (no leading/trailing
@@ -703,7 +739,11 @@ mod tests {
             "https://[::1]/a",
             "https://[fd00::1]/a",
             "https://[fe80::1]/a",
+            "https://[fec0::1]/a",
             "https://[::ffff:127.0.0.1]/a",
+            "https://[::169.254.169.254]/a",
+            "https://[64:ff9b::a9fe:a9fe]/a",
+            "https://[2002:7f00:1::1]/a",
             "https://example.com:notaport/a",
             "https://intranet/a",
             "https://2130706433/a",
@@ -711,6 +751,49 @@ mod tests {
         ] {
             assert!(bad.parse::<BlocklistUrl>().is_err(), "{bad}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn resolved_addresses_must_all_be_public() -> R {
+        for internal in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.5",
+            "192.168.1.1",
+            "172.16.0.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "198.18.0.1",
+            "192.0.2.1",
+            "203.0.113.5",
+            "240.0.0.1",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "fec0::1",
+            "::ffff:127.0.0.1",
+            "::169.254.169.254",
+            "::93.184.216.34",
+            "64:ff9b::a9fe:a9fe",
+            "2002:7f00:1::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "100::1",
+            "224.0.0.1",
+        ] {
+            let ip: IpAddr = internal.parse()?;
+            assert!(is_private_ip(ip), "{internal} should be internal");
+            assert!(!resolved_addresses_public(&[ip]), "{internal}");
+        }
+        let public: IpAddr = "93.184.216.34".parse()?;
+        let public_v6: IpAddr = "2606:4700:4700::1111".parse()?;
+        assert!(resolved_addresses_public(&[public]));
+        assert!(!resolved_addresses_public(&[]));
+        assert!(!resolved_addresses_public(&[
+            public,
+            "169.254.169.254".parse()?
+        ]));
+        assert!(resolved_addresses_public(&[public, public_v6]));
         Ok(())
     }
 

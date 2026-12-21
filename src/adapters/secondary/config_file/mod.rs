@@ -198,11 +198,10 @@ impl ModeStore for ConfigFile {
             .mode(0o700)
             .create(dir)
             .map_err(|e| io_err(&e))?;
-        let geoip = self
-            .read_in()
-            .ok()
-            .flatten()
-            .and_then(|parsed| parsed.geoip);
+        // Preserve `[geoip]` across a mode save. Refuse to overwrite a
+        // malformed file instead of silently dropping fields we could not
+        // read; a missing file yields `None` and is fine.
+        let geoip = self.read_in()?.and_then(|parsed| parsed.geoip);
         let text = toml::to_string(&FileOut {
             mode: config.mode.as_str(),
             resume_filtering_at: config.resume_filtering_at,
@@ -327,6 +326,26 @@ mod tests {
         assert_eq!(f.load()?.mode, ModeSetting::SilentDeny);
         fs::write(f.path(), "mode = \"alert\"\n[geoip]\ndatabase = \"  \"\n")?;
         assert_eq!(f.geoip_database()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn save_refuses_to_overwrite_a_malformed_settings_file() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        let malformed = "mode = = =\n[geoip]\ndatabase = \"/home/u/geo.mmdb\"\n";
+        fs::write(f.path(), malformed)?;
+        assert!(matches!(
+            f.save(&AppConfig::default()),
+            Err(ConfigError::Parse(_))
+        ));
+        assert_eq!(fs::read_to_string(f.path())?, malformed);
+        let dir = tmp.path().join("informant");
+        let names: Vec<_> = fs::read_dir(&dir)?
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()?;
+        assert_eq!(names, vec![std::ffi::OsString::from("config.toml")]);
         Ok(())
     }
 

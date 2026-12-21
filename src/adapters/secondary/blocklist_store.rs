@@ -255,18 +255,31 @@ impl BlocklistStore {
         if !safe {
             return Err(StoreError::ForbiddenPath(slug.to_owned()));
         }
-        let dir = self.paths.data_dir.join(slug);
-        if !dir.starts_with(&self.paths.data_dir) {
-            return Err(StoreError::ForbiddenPath(dir.display().to_string()));
-        }
+        // Create the data dir first, then verify via symlink_metadata that
+        // neither it nor the per-subscription directory is a symlink; a
+        // symlinked data dir or slug dir could redirect list writes elsewhere.
         DirBuilder::new()
             .recursive(true)
             .mode(0o755)
-            .create(&dir)
+            .create(&self.paths.data_dir)
             .map_err(|error| io_err(&error))?;
+        let data_dir = canonical_dir(&self.paths.data_dir)?;
+        let dir = data_dir.join(slug);
+        if !dir.starts_with(&data_dir) {
+            return Err(StoreError::ForbiddenPath(dir.display().to_string()));
+        }
+        match DirBuilder::new().mode(0o755).create(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(io_err(&error)),
+        }
+        let dir = canonical_dir(&dir)?;
+        if !dir.starts_with(&data_dir) {
+            return Err(StoreError::ForbiddenPath(dir.display().to_string()));
+        }
         // The root daemon reads the lists; make traversal explicit even when
         // the process umask was stricter than 022.
-        for path in [&self.paths.data_dir, &dir] {
+        for path in [&data_dir, &dir] {
             fs::set_permissions(path, fs::Permissions::from_mode(0o755))
                 .map_err(|error| io_err(&error))?;
         }
@@ -291,6 +304,16 @@ impl BlocklistStore {
         }
         self.save_all(&all)
     }
+}
+
+/// Canonicalise a directory this store created or found, refusing a symlink
+/// or non-directory at the leaf.
+fn canonical_dir(path: &Path) -> Result<PathBuf, StoreError> {
+    let meta = fs::symlink_metadata(path).map_err(|error| io_err(&error))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(StoreError::ForbiddenPath(path.display().to_string()));
+    }
+    fs::canonicalize(path).map_err(|error| io_err(&error))
 }
 
 impl RefreshRead for BlocklistStore {
@@ -410,6 +433,36 @@ mod tests {
         for path in [&store.paths().data_dir, &first] {
             assert_eq!(fs::metadata(path)?.permissions().mode() & 0o777, 0o755);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn symlinked_list_directory_or_data_dir_is_refused() -> R {
+        use std::os::unix::fs::symlink;
+        let name = SubscriptionName::new("My List");
+        let tmp = tempfile::tempdir()?;
+        let store = store_in(tmp.path())?;
+        fs::create_dir_all(store.paths().data_dir.clone())?;
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&outside)?;
+        symlink(&outside, store.paths().data_dir.join("My-List"))?;
+        assert!(matches!(
+            RefreshWrite::list_dir(&store, &name),
+            Err(StoreError::ForbiddenPath(_))
+        ));
+        assert_eq!(fs::read_dir(&outside)?.count(), 0);
+
+        let tmp2 = tempfile::tempdir()?;
+        let outside2 = tmp2.path().join("elsewhere");
+        fs::create_dir_all(&outside2)?;
+        fs::create_dir_all(tmp2.path().join("data"))?;
+        symlink(&outside2, tmp2.path().join("data").join("blocklists"))?;
+        let store2 = store_in(tmp2.path())?;
+        assert!(matches!(
+            RefreshWrite::list_dir(&store2, &name),
+            Err(StoreError::ForbiddenPath(_))
+        ));
+        assert_eq!(fs::read_dir(&outside2)?.count(), 0);
         Ok(())
     }
 
