@@ -1,0 +1,6 @@
+# Lint floor: deny-by-default lints introduced in 1.94/1.96 (e.g. uninhabited_static,
+# ambiguous_glob_imported_traits) are assumed to exist; do not lower this channel
+# without revisiting the [lints] tables in Cargo.toml.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

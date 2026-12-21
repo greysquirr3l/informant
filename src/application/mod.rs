@@ -1,0 +1,18 @@
+//! Application layer: one module per use case. Port traits are declared
+//! inline in the handler that calls them; there is no separate ports module.
+
+pub mod ask_rule;
+pub mod daemon_link;
+pub mod ingest_stats;
+pub mod ipc;
+pub mod ipc_commands;
+pub mod ipc_parse;
+pub mod mode_gateway;
+pub mod pause_filtering;
+pub mod prompt_flow;
+pub mod prompt_notify;
+pub mod query_events;
+pub mod record_alert;
+pub mod record_event;
+pub mod set_mode;
+pub mod sync_config;

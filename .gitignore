@@ -1,0 +1,191 @@
+# Fonts the repository does not own are fetched and never enter git
+fonts/
+*.ttf
+*.otf
+*.zip
+
+# === Rust ===
+# Build artifacts
+target/
+**/*.rs.bk
+*.pdb
+
+# Rust analyzer / IDE caches
+**/.cargo/config.toml
+**/.cargo/config
+!/.cargo/config.toml
+rust-project.json
+rust-analyzer/
+
+# === macOS ===
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+.TemporaryItems
+.Temp
+TemporaryItems
+Icon?
+
+# === Windows ===
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+
+# VS Code / Visual Studio generated files
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+!.vscode/*.prompt.md
+*.code-workspace
+
+# Visual Studio
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+*.dbmdl
+*.jfm
+*.publishsettings
+*.publishsettings
+*.psmdcp
+*.pssc
+*.vssscc
+*.vstscc
+*.binlog
+*.vsix
+*.vsixmanifest
+*.cdm.xml
+*.cache
+*.vspscc
+*.vssscc
+*.VC.db
+*.psess
+*.vspx
+*.vsp
+*.idb
+*.sdf
+*.opensdf
+*.opendb
+*.credb
+*.ipch
+*.iobj
+*.inp
+*.manifest
+*.res
+*.scc
+*.VC.opendb
+*.psm1
+*.msix
+*.vuer
+*.gdbinit
+project.lock.json
+project.private.config.json
+
+# === Linux ===
+*~
+
+# Linux debug info
+*.so
+*.ko
+*.ko.[0-9a-z]*
+*.so.[0-9a-z]*
+
+# === Editors ===
+.idea/
+*.swp
+*.swo
+*~
+
+# IDE specific files
+.vscode/
+.claude/
+
+# Wiggum Files are Local Only
+tasks/
+capabilities/
+features.json
+AGENTS.md
+BUDGET.md
+IMPLEMENTATION_PLAN.md
+plan.toml
+PROGRESS.md
+RUN_LOG.md
+informant-plan.toml
+CLAUDE.md
+.markdownlint-cli2.jsonc
+# The survey of the CSS walkthroughs is tied to that corpus and to evidence that
+# was written to /tmp, so it stays on the machine that made it. What is still
+# open is in the support matrix and the conformance report.
+docs/css-tricks-findings.md
+
+# Other temporary files
+.scratch*
+.t0*
+.tmp*
+
+vendor/
+
+# The gpui-pre mirror holds third-party archives cargo verifies by checksum
+# against Cargo.lock. The lockfile is what makes the mirror verifiable, so
+# the mirror itself stays out of git.
+mirror/
+
+# === Public repository hygiene ===
+# Credentials that must never be committed. The release workflow reads
+# CARGO_REGISTRY_TOKEN from the repository secrets; the local equivalent is
+# ~/.cargo/credentials.toml, and a copy of it inside this checkout would be
+# published with the first push.
+.cargo/credentials
+.cargo/credentials.toml
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Signing keys, for the day the release starts signing its tags.
+*.pem
+*.key
+*.p12
+*.keystore
+*.jks
+
+# Test and profiling output.
+*.profraw
+*.profdata
+lcov.info
+coverage/
+
+# Logs.
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Patch and merge leftovers.
+*.orig
+*.rej
+
+# Directory-local environment.
+.direnv/
+.envrc
+target
+assets/informant_original_raw.png
+reference/
+docs/dev/
+docs/css-spike

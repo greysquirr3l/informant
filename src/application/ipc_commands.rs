@@ -1,0 +1,156 @@
+//! Use case: carry out what a window asked for.
+//!
+//! Each command family has its own narrow port; the [`Dispatcher`] parses a
+//! wire request into a typed command and calls the matching one. The ports are
+//! implemented by the agent's wiring (daemon link, prompt queue, profiles).
+
+use std::future::Future;
+use std::num::NonZeroU32;
+
+use thiserror::Error;
+
+use crate::application::ipc::{Request, Response, SnapshotDto, code};
+use crate::application::ipc_parse::Command;
+use crate::domain::blocklist::SubscriptionName;
+use crate::domain::profile::ProfileName;
+use crate::domain::prompt::{Decision, Mode, PromptId};
+use crate::domain::rule::Rule;
+use crate::domain::value::RuleName;
+
+/// Why a command did not take effect.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum CommandError {
+    /// The prompt, rule, profile or subscription does not exist (or the prompt
+    /// was already answered elsewhere).
+    #[error("{0} not found")]
+    NotFound(String),
+    /// The daemon or another dependency is offline.
+    #[error("unavailable: {0}")]
+    Unavailable(String),
+    /// Anything else.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl From<CommandError> for Response {
+    fn from(err: CommandError) -> Self {
+        let (kind, message) = match &err {
+            CommandError::NotFound(_) => (code::NOT_FOUND, err.to_string()),
+            CommandError::Unavailable(_) => (code::UNAVAILABLE, err.to_string()),
+            CommandError::Failed(_) => (code::FAILED, err.to_string()),
+        };
+        Self::error(kind, message)
+    }
+}
+
+/// Answers pending prompts.
+pub trait PromptCommands: Sync {
+    /// Answer prompt `id`. Answering one that is already closed is a no-op
+    /// that succeeds or reports `NotFound`; it never decides twice.
+    fn answer(
+        &self,
+        id: PromptId,
+        decision: Decision,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Changes how connections are handled.
+pub trait ModeCommands: Sync {
+    /// Switch the prompting mode.
+    fn set_mode(&self, mode: Mode) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Stop filtering for `minutes`.
+    fn pause_filtering(
+        &self,
+        minutes: NonZeroU32,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Edits rules through the daemon link.
+pub trait RuleCommands: Sync {
+    /// Enable or disable `name`.
+    fn toggle(
+        &self,
+        name: RuleName,
+        enabled: bool,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Add or replace a rule.
+    fn save(&self, rule: Rule) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Delete the rule called `name`.
+    fn delete(&self, name: RuleName) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Switches profiles.
+pub trait ProfileCommands: Sync {
+    /// Make `name` the active profile.
+    fn switch(&self, name: ProfileName) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Refreshes blocklist subscriptions.
+pub trait BlocklistCommands: Sync {
+    /// Fetch `name` again now.
+    fn refresh(
+        &self,
+        name: SubscriptionName,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Reads the agent's current state.
+pub trait SnapshotSource: Sync {
+    /// The state a window shows on open.
+    fn snapshot(&self) -> impl Future<Output = SnapshotDto> + Send;
+}
+
+/// Everything the dispatcher needs; implemented automatically for any type
+/// that implements all the narrow ports.
+pub trait Commands:
+    PromptCommands + ModeCommands + RuleCommands + ProfileCommands + BlocklistCommands + SnapshotSource
+{
+}
+
+impl<T> Commands for T where
+    T: PromptCommands
+        + ModeCommands
+        + RuleCommands
+        + ProfileCommands
+        + BlocklistCommands
+        + SnapshotSource
+{
+}
+
+/// Parses requests and routes them to the ports.
+#[derive(Debug)]
+pub struct Dispatcher<C: Commands> {
+    commands: C,
+}
+
+impl<C: Commands> Dispatcher<C> {
+    /// Wrap the command implementations.
+    pub const fn new(commands: C) -> Self {
+        Self { commands }
+    }
+
+    /// Run one request. Never fails: every problem becomes an error reply.
+    /// `SubscribeEvents` is connection state, handled by the server before it
+    /// gets here; seeing it here is a caller bug and answered as invalid.
+    pub async fn dispatch(&self, request: Request) -> Response {
+        let command = match Command::try_from(request) {
+            Ok(command) => command,
+            Err(e) => return Response::error(code::INVALID, e.to_string()),
+        };
+        let result = match command {
+            Command::Snapshot => return Response::Snapshot(self.commands.snapshot().await),
+            Command::Subscribe => {
+                return Response::error(code::INVALID, "subscribe is not a dispatched command");
+            }
+            Command::Answer { id, decision } => self.commands.answer(id, decision).await,
+            Command::SetMode(mode) => self.commands.set_mode(mode).await,
+            Command::PauseFiltering(minutes) => self.commands.pause_filtering(minutes).await,
+            Command::ToggleRule { name, enabled } => self.commands.toggle(name, enabled).await,
+            Command::SaveRule(rule) => self.commands.save(*rule).await,
+            Command::DeleteRule(name) => self.commands.delete(name).await,
+            Command::SwitchProfile(name) => self.commands.switch(name).await,
+            Command::RefreshBlocklist(name) => self.commands.refresh(name).await,
+        };
+        result.map_or_else(Response::from, |()| Response::Ok)
+    }
+}

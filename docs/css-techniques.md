@@ -1,0 +1,121 @@
+# CSS techniques verified in sparklemotion document mode (T03)
+
+Method: every fixture under `docs/css-spike/` was rendered offscreen by sparklemotion (`HtmlDocument`, features `document` + `raster-effects`, gpui-pre 0.3.15, wgpu headless renderer, injected clock) via the scratch crate `/home/ncampbell/memtest/css_spike` (`examples/shot.rs`: `shot <html> <WxH> <prefix> [--times ms,..] [--act ..] [--css sel@prop] [--bench N --remove SEL]`). Verdicts come from the PNGs and computed styles, not from the walkthroughs. Source walkthroughs are in `~/Projects/other/ania-kubow-walkthroughs/walkthroughs/`. Every animated fixture carries a `prefers-reduced-motion` block.
+
+## Cross-cutting findings
+
+- **`prefers-reduced-motion` never matches in a real window.** `document/media.rs` builds `MediaFeatures` with `..default()`, so motion is always `no-preference`. Informant must detect the preference itself and add a class (`body.reduce-motion`) with mirrored CSS. Verified: `13-hygiene-reduce.png` (class path works; the `@media` path is kept only as documentation).
+- `scrollbar-gutter` is dropped by the parser (computed value empty; no gutter in `13-hygiene.png`). Not supported.
+- Popover state, `:focus-visible`, `:focus-within` work through the shim (set via `set_state` in the harness; not exercised with a real keyboard in this spike).
+- Spread-only `box-shadow` rings on a circle are drawn as rounded squares (see 08).
+- CSS counters and `mask-size` animation do not work (see 11, splash).
+
+## Technique table
+
+| # | Technique (walkthrough) | The one allowed Informant location | Verdict | Evidence | Fallback chosen |
+|---|---|---|---|---|---|
+| 01 | M3 connected button group (2026-11-23) | Mode switcher Alert/Silent/Deny; group-by App/Domain/Country | VERIFIED | `css-spike/01-connected-button-group.png` (`:has(:checked)`, per-corner radii) | none needed |
+| 02 | M3 split button + popover + anchor (2026-10-28) | Prompt "Allow v" / "Deny v" duration menu | VERIFIED | `02-split-open-0500ms.png`; computed `.menu` top 230px / left 280.5px = anchor(bottom)/anchor(left); chevron rotated via `:has(+ :popover-open)`. Opened via API `show_popover`; the real `popovertarget` click path was NOT exercised | if a click path fails: absolutely positioned menu or native GPUI deferred+anchored menu (not tested) |
+| 03 | M3 toggle switch with `:has()` (2026-11-10) | Rule enabled toggle | VERIFIED | `03-toggle-has.png` | none |
+| 04 | SVG-dash checkbox (2026-11-25) | Multi-select in rules list | VERIFIED (static states; dash animation not frame-inspected) | `04-svg-dash-checkbox.png` | none |
+| 05 | Floating label + focus underline (2026-11-17) | Rule editor fields and search box | VERIFIED (focused preview state) | `05-floating-label-input.png`; focus-within in `13-hygiene.png` | none |
+| 06 | Layered lighting shadows (2026-10-14) | The two primary prompt buttons only | VERIFIED | `06-layered-shadow-buttons.png` | none |
+| 07 | FAB menu, `@starting-style` + allow-discrete (2026-10-27) | Rules view "New rule / Import / New blocklist" | VERIFIED | `07-fab-dynamic-0120ms.png` (staggered fade mid-flight), `-0800ms.png` (settled), class added dynamically | none |
+| 08 | Pulsing dot (2026-08-27) | Live daemon-connection badge | VERIFIED-WITH-FALLBACK | `08-pulsing-dot-0700ms.png` shows the spread ring as a rounded square (defect); `08b-pulse-0500ms.png`: variant F (`::after`, scale + opacity) is a correct circle; E (blur+spread) acceptable | use variant F |
+| 09 | Gemini thinking bar (2026-11-04) | "Connecting to daemon" bar | VERIFIED | `09-thinking-bar-*ms.png` gradient moves | none |
+| 10 | Shimmer skeleton (2026-08-21) | First load of the connection list | VERIFIED | `10-shimmer-skeleton-*ms.png` | none |
+| 11 | `@property` number counter (2026-08-06) | Stats tiles | NOT-SUPPORTED | `11-property-counter-*ms.png`: only "%" renders, `counter()` content is empty (matrix: CSS counters parsed-but-ignored) | write the number as text from Rust (`set_text`), optionally tween from Rust; no CSS counter |
+| 12 | `color-mix()` tints (2026-12-16 / 2026-07-21) | Theme tints (allow green / deny red from one accent) | VERIFIED | `12-color-mix-a.png`, `12-color-mix-b.png` | none |
+| 13a | `accent-color` | Native-looking checkbox/radio everywhere | VERIFIED (checkbox, radio; range slider stays blue) | `13-hygiene.png` | none |
+| 13b | `:focus-visible` / `:focus-within` | Everywhere (hygiene) | VERIFIED via shim | `13-hygiene.png` | none |
+| 13c | `scrollbar-gutter` | Everywhere (hygiene) | NOT-SUPPORTED | computed value empty; `13-hygiene.png` no reserved gutter | fixed `padding-inline-end` on scrollers |
+| 13d | `prefers-reduced-motion` | Everywhere (hygiene) | VERIFIED-WITH-FALLBACK | `@media` never matches in a window; class fallback in `13-hygiene-reduce.png` | `body.reduce-motion` class set by Informant |
+| 14-17 | Zoom splash (2026-12-15) | Monitor cold start only | see below | see below | none (remove) |
+
+## NOT USED (keep the UI restrained)
+
+Holographic foil, metaballs, 3D carousel ring, confetti, neon glow, aurora text, parallax sparkles, ambient glow (Spotify-style), cinematic clip-path reveals, backdrop-filter blur (Android-style), any scroll-driven decoration, and every effect not in the table above. Any new technique needs a row here first.
+
+## Splash decision
+
+Fixtures: `14-splash-rung1-multiply.html` (rung 1: `mix-blend-mode: multiply`, isolated stage, `scale` 1 -> 60 over 1.1 s ease-in), `15-splash-rung2-mask.html` (rung 2: luminance `mask-image`, same scale), `17-splash-rung2b-mask-size.html` (rung 2 variant: animate `mask-size` instead of transform), `16-mask-probe.html` (mask capability probe). Underlay is a monitor-like app UI inside the stage.
+
+Findings:
+
+- **transform-origin must lie in a letter stroke, not in a counter.** Multiply makes the letters holes; the counter of the "O" stays black, so zooming into it fills the screen with black. Origin used: the O's left stroke (36.56 % / 49.9 % rung 1; 33.95 % rung 2 outline).
+- The stage needs its own background: the page background is not part of the isolated group, so multiply against it gives white letters.
+- SVG `<text>` inside a mask draws nothing (`16-mask-probe.png` c); glyph outlines as `<path>` work (a, b). Luminance and alpha masks work at scale 1.
+- Rung 1 pixels correct at every sampled time (`css-spike/s1-0000ms.png` kept; letters are holes onto the UI; frames at 200-1100 ms were inspected and the final frame shows the full UI, then deleted to keep the directory small).
+- Rung 2 with `scale`: correct only until about scale 4 (at 1280x800, between 192 and 208 ms), then the whole sheet becomes solid black (raster refused for exceeding the pixel cap, painter falls back to an unmasked sheet). Animating `mask-size` (17) does not animate at all.
+
+Measurements (headless, CPU only: wall time of `window.refresh()` + `run_until_parked()` per 16.7 ms-stepped frame, 80 frames, release build; RSS from `/proc/self/smaps_rollup`; GPU upload and compositor not included):
+
+| Rung | Resolution | p50 ms | p95 ms | max ms | RSS delta after 80 frames | RSS delta after sheet removed (+2 s) | Pixels |
+|---|---|---|---|---|---|---|---|
+| 1 multiply | 1280x800 | 14.6 | 15.8 | 16.6 | +98 MB | +100 MB (raster cache keeps 16 entries / 62 MiB) | correct |
+| 1 multiply | 2560x1440 | 43.9 | 47.9 | 51.5 | +137 MB | +139 MB (56 MiB cached) | correct |
+| 2 mask + scale | 1280x800 | 0.33 (refused, plain black sheet) | 78.8 | 230 | +93 MB, peak +195 MB | +93 MB | WRONG after scale ~4 |
+| 2 mask + scale | 2560x1440 | 0.41 (refused) | 94.4 | 285 | +94 MB, peak +255 MB | +94 MB | WRONG after scale ~4 (earlier, by pixel count) |
+| control (no sheet) | both | 0.24 / 0.35 | 0.31 / 0.43 | - | ~0 | ~0 | - |
+
+Not done: a live Wayland measurement (my `hyprctl` dispatch calls failed because this Hyprland 0.57 uses Lua dispatch syntax; the `live` binary in the scratch crate is ready). The headless numbers exclude GPU texture upload of a full-window raster each frame, so real cost is at least these figures. The sparklemotion `raster_layer_ms` counter read about twice the wall time and is not used.
+
+**Decision: REMOVE the splash.** Rung 1 is correct and just inside 16 ms at 1280x800 (p95 15.8) but costs 44 ms at 2560x1440, and the painter keeps a ~60 MiB raster cache (RSS +100 MB) after the sheet leaves the DOM, which violates "no RSS growth after removal". Rung 2 is broken (black sheet beyond 4x, 80-290 ms spikes). Per the product decision, no substitute animation. Reopen only if sparklemotion gains (a) a raster cache release hook and (b) a GPU blend path, or if the splash can run in its own throwaway `HtmlDocument`/window whose painter is dropped afterwards (untested).
+
+## Hybrid list (native `uniform_list` in a `<gpui-view>`)
+
+NOT RUN in this spike. Evidence from sparklemotion's own tests only (`slots_*` in `document/slots_tests.rs`: slot laid out by CSS grid, same-frame resize, click/focus reach the view, not the document; `docs/architecture.md` "Native views in slots"). A 50k-row `uniform_list` inside a slot has not been executed by Informant. Recommendation until tested: native list in a slot, with the T-list task owning a small test (scroll wheel, click focus, resize) before committing.
+
+## Headless harness (from sparklemotion's `tests/document_idle.rs`; compiled pattern, not re-run as a separate Informant test)
+
+Dev-dependencies: `gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }`, `gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit","wayland","test-support"] }`, `gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15" }`, `image` (png). The same stack compiles and renders PNGs in the scratch crate (`examples/shot.rs`, run successfully: `smoke.png`).
+
+```rust
+let text: Arc<dyn gpui::PlatformTextSystem> = Arc::new(gpui_wgpu::CosmicTextSystem::new("IBM Plex Sans"));
+let mut cx = HeadlessAppContext::with_platform(text, Arc::new(()), gpui_platform::current_headless_renderer);
+let page = cx.update(|cx| HtmlDocument::new(HTML, CSS, cx)).unwrap();
+let page = cx.update(|cx| cx.new(|_| page));
+let window = cx.open_window(size(px(800.), px(600.)), move |_, cx| cx.new(|_| Shell { page })).unwrap();
+let h: AnyWindowHandle = window.into();
+cx.simulate_window_scale_factor_change(h, 1.0);
+cx.update_window(h, |_, w, _| w.refresh()).unwrap();
+cx.run_until_parked();
+cx.advance_clock(Duration::from_millis(16));          // animations
+let img = cx.capture_screenshot(h).unwrap();          // RgbaImage; assert on pixels
+```
+
+Asserting on painted TEXT as glyphs was not done: the working approach in this spike asserts on pixels (`capture_screenshot`) and on computed style / DOM text through `DocumentHandle::read(..)`.
+
+## Addendum: search, filtering, paging controls (fixtures 20-22)
+
+Rendered with the same `shot` harness. File numbers 20-22 (17 is already the splash mask-size variant). No decorative effects; transitions limited to width and colour, with `body.reduce-motion` and `@media` blocks in every fixture.
+
+| Family | Only allowed location | Verdict | Evidence | Rust-driven (class/attr) vs pure CSS |
+|---|---|---|---|---|
+| Compact search (36 px bar, icon, token chips, clear button, focus ring, suggestions, icon-only expand) | Monitor header | VERIFIED-WITH-FALLBACK | `css-spike/20-search-default.png`, `20-search-focus.png`, `20-search-suggest-0300ms.png`, `20-search-collapsed-focus-0400ms.png` | Clear (x) via `:has(.chip)` works in pure CSS; for typed text without chips Rust must set `.has-text` (`:placeholder-shown` is unsupported). `:focus-within` ring and width expansion on focus are pure CSS (shim). Chips and suggestions are rendered by Rust. |
+| Filter chips, select-style menu, quick filters, active-filter summary | Connections view and Rules view | VERIFIED-WITH-FALLBACK | `21-filters-default.png`, `21-filters-menu-0300ms.png` | Selected state is `aria-pressed` toggled by Rust; count badges are text. Menu is popover + anchor (as technique 02), opened by `popovertarget` or `show_popover`. Edge fade via `mask-image: linear-gradient` works. |
+| Pager (first/prev/next/last, numbered pages with ellipsis, page-size, summary, load-more, section tabs) | History and Rules tables | VERIFIED-WITH-FALLBACK | `22-pager-800.png`, `22-pager-400.png` | `@media (max-width: 520px)` works against the window width (computed `display` flips flex -> none at 400 px), so wide/narrow needs no Rust class. Disabled ends use the `disabled` attribute (Rust). Numbered pages and "Page N of M" are text from Rust. |
+
+Defects found that shape the fallbacks:
+- `anchor-name` must be unique per anchor: two elements sharing a name anchored the menu to the last one (menu appeared under the wrong field).
+- `scrollbar-width: none` is ignored. An `overflow-x: auto` row shows an overlay scrollbar drawn over the chips, and over an open popover too (see `20-search-suggest-0300ms.png`, `21-filters-default.png`). Fallback: `overflow: hidden` on the chip row and let Rust collapse extra chips into a "+N" chip; for quick filters use `overflow: hidden` plus the fade mask and Rust-driven scroll buttons, or accept the scrollbar.
+- Not built or not verified: a gliding tab pill (tabs use a static selected style; gliding via anchor positioning untested), a real `<select>` element for page size (use the verified popover menu instead), keyboard Tab order and Enter/Space activation (headless harness has no key simulation here), and the `popovertarget` click path.
+
+Recommended HTML (small, semantic):
+
+```html
+<search class="sb"><svg><use href="#mg"/></svg>
+  <div class="chips"><span class="chip">app:firefox<button aria-label="Remove app:firefox">x</button></span></div>
+  <input type="text" placeholder="Search connections"><button class="clear" aria-label="Clear">x</button></search>
+
+<div role="group" aria-label="Filter connections">
+  <button aria-pressed="true">All <span class="n">4,812</span></button>
+  <button aria-pressed="false">Denied <span class="n">212</span></button></div>
+
+<nav aria-label="Pagination">
+  <button aria-label="Previous page" disabled>&lt;</button>
+  <button aria-current="page">3</button> <span>Page 3 of 48</span>
+  <button aria-label="Next page">&gt;</button></nav>
+```
+
+Keyboard: all controls are real `<button>`/`<input>`, so they sit in natural tab order; `:focus-visible` rings verified via the shim. Enter/Space/Escape (close popover) behaviour is sparklemotion's and was not re-tested. Never add glow, blur or motion beyond width/colour transitions to these controls (see NOT USED).

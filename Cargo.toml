@@ -1,0 +1,90 @@
+[package]
+name = "informant"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+description = "Replacement front-end for the OpenSnitch firewall daemon"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+default = ["gui", "tray"]
+# Empty placeholders; later tasks wire the optional dependencies.
+gui = []
+tray = []
+geoip = []
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+prost = "0.14.6"
+rustix = { version = "1", default-features = false, features = ["process"] }
+regex = "1.13.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+toml = { version = "1.2.3", default-features = false, features = ["parse", "display", "serde"] }
+thiserror = "2.0.21"
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-util"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14.10", features = ["gzip"] }
+tonic-prost = "0.14.10"
+# Added by later tasks (optional, behind features):
+# sparklemotion = ...
+# gpui = ...
+# gpui_platform = ...
+# ksni = ...
+# maxminddb = ...
+
+[dev-dependencies]
+criterion = "0.5"
+dhat = "0.3"
+wiremock = "0.6"
+assert_cmd = "2"
+tempfile = "3"
+tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3
+debug = "line-tables-only"
+
+[lints.rust]
+warnings = "deny"
+missing_docs = "deny"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+uninhabited_static = "deny"
+unsafe_code = "deny"
+ambiguous_glob_imported_traits = "deny"
+dead_code_pub_in_binary = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+# Duplicates are tracked by deny.toml [bans] multiple-versions = "warn".
+multiple_crate_versions = "allow"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+cast_ptr_alignment = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"
+
+[build-dependencies]
+protox = "0.10.0"
+tonic-prost-build = "0.14.10"

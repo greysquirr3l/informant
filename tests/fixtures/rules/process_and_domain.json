@@ -1,0 +1,11 @@
+{
+  "created": 1700000000,
+  "name": "allow-12h-list-example-com-usr-bin-firefox",
+  "description": "",
+  "action": "allow",
+  "duration": "12h",
+  "operator": {"type":"list","operand":"list","sensitive":false,"data":"","list":[{"type":"regexp","operand":"dest.host","sensitive":false,"data":"^(|.*\\.)example\\.com$","list":[]},{"type":"simple","operand":"process.path","sensitive":false,"data":"/usr/bin/firefox","list":[]}]},
+  "enabled": true,
+  "precedence": false,
+  "nolog": false
+}

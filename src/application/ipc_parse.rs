@@ -1,0 +1,245 @@
+//! Turning wire requests into typed commands.
+//!
+//! This is the one place IPC strings become domain value objects; handlers
+//! behind the dispatcher never see a raw `String` from a window.
+
+use std::num::NonZeroU32;
+
+use crate::application::ipc::{OperatorDto, Request, RuleDto, mode, scope};
+use crate::domain::blocklist::SubscriptionName;
+use crate::domain::profile::ProfileName;
+use crate::domain::prompt::{Decision, Mode, PromptId};
+use crate::domain::rule::{Operand, Operator, OperatorType, Rule, RuleScope};
+use crate::domain::value::{DomainError, RuleDuration, RuleName, Verdict};
+
+/// Deepest `list` nesting accepted in a rule operator.
+const MAX_OPERATOR_DEPTH: usize = 4;
+
+/// A request whose values have all been parsed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    /// Read the current state.
+    Snapshot,
+    /// Start the live event feed.
+    Subscribe,
+    /// Answer a pending prompt.
+    Answer {
+        /// The prompt.
+        id: PromptId,
+        /// What to do.
+        decision: Decision,
+    },
+    /// Change the prompting mode.
+    SetMode(Mode),
+    /// Enable or disable a rule.
+    ToggleRule {
+        /// The rule.
+        name: RuleName,
+        /// Target state.
+        enabled: bool,
+    },
+    /// Add or replace a rule.
+    SaveRule(Box<Rule>),
+    /// Delete a rule.
+    DeleteRule(RuleName),
+    /// Activate a profile.
+    SwitchProfile(ProfileName),
+    /// Re-fetch a blocklist subscription.
+    RefreshBlocklist(SubscriptionName),
+    /// Pause filtering for this many minutes.
+    PauseFiltering(NonZeroU32),
+}
+
+const fn invalid(kind: &'static str, reason: &'static str) -> DomainError {
+    DomainError::Invalid { kind, reason }
+}
+
+fn parse_scope(text: &str) -> Result<RuleScope, DomainError> {
+    match text {
+        scope::PROCESS_AND_HOST => Ok(RuleScope::ProcessAndHost),
+        scope::PROCESS_AND_DOMAIN => Ok(RuleScope::ProcessAndDomain),
+        scope::PROCESS_AND_PORT => Ok(RuleScope::ProcessAndPort),
+        scope::PROCESS_ANY => Ok(RuleScope::ProcessAny),
+        scope::HOST_ANY_PROCESS => Ok(RuleScope::HostAnyProcess),
+        _ => Err(invalid("scope", "unknown scope")),
+    }
+}
+
+fn parse_mode(text: &str) -> Result<Mode, DomainError> {
+    match text {
+        mode::ALERT => Ok(Mode::Alert),
+        mode::SILENT_ALLOW => Ok(Mode::Silent(Verdict::Allow)),
+        mode::SILENT_DENY => Ok(Mode::Silent(Verdict::Deny)),
+        mode::SILENT_REJECT => Ok(Mode::Silent(Verdict::Reject)),
+        mode::DENY_ALL => Ok(Mode::DenyAll),
+        _ => Err(invalid("mode", "unknown mode")),
+    }
+}
+
+fn parse_operator(dto: &OperatorDto, depth: usize) -> Result<Operator, DomainError> {
+    let kind: OperatorType = dto.kind.parse()?;
+    if kind == OperatorType::List {
+        if depth >= MAX_OPERATOR_DEPTH {
+            return Err(invalid("operator", "lists nested too deeply"));
+        }
+        let children = dto
+            .list
+            .iter()
+            .map(|child| parse_operator(child, depth + 1))
+            .collect::<Result<Vec<_>, _>>()?;
+        return Operator::list(children);
+    }
+    if !dto.list.is_empty() {
+        return Err(invalid(
+            "operator",
+            "only a list operator has sub-operators",
+        ));
+    }
+    if kind == OperatorType::Network {
+        return Operator::network(&dto.data);
+    }
+    let operand: Operand = dto.operand.parse()?;
+    match kind {
+        OperatorType::Simple => Operator::simple(operand, &dto.data, dto.sensitive),
+        OperatorType::Regexp => Operator::regexp(operand, &dto.data, dto.sensitive),
+        _ => Operator::lists(operand, &dto.data, dto.sensitive),
+    }
+}
+
+impl TryFrom<&RuleDto> for Rule {
+    type Error = DomainError;
+
+    fn try_from(dto: &RuleDto) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: dto.name.parse()?,
+            description: dto.description.clone(),
+            enabled: dto.enabled,
+            precedence: dto.precedence,
+            nolog: dto.nolog,
+            verdict: dto.action.parse()?,
+            duration: dto.duration.parse()?,
+            operator: parse_operator(&dto.operator, 0)?,
+            created: dto.created,
+        })
+    }
+}
+
+impl TryFrom<Request> for Command {
+    type Error = DomainError;
+
+    fn try_from(request: Request) -> Result<Self, Self::Error> {
+        Ok(match request {
+            Request::Snapshot(_) => Self::Snapshot,
+            Request::SubscribeEvents(_) => Self::Subscribe,
+            Request::AnswerPrompt {
+                prompt_id,
+                scope,
+                verdict,
+                duration,
+            } => Self::Answer {
+                id: PromptId(prompt_id),
+                decision: Decision {
+                    verdict: verdict.parse()?,
+                    duration: duration.parse::<RuleDuration>()?,
+                    scope: parse_scope(&scope)?,
+                },
+            },
+            Request::SetMode { mode } => Self::SetMode(parse_mode(&mode)?),
+            Request::ToggleRule { name, enabled } => Self::ToggleRule {
+                name: name.parse()?,
+                enabled,
+            },
+            Request::SaveRule { rule } => Self::SaveRule(Box::new(Rule::try_from(&rule)?)),
+            Request::DeleteRule { name } => Self::DeleteRule(name.parse()?),
+            Request::SwitchProfile { name } => Self::SwitchProfile(
+                name.parse()
+                    .map_err(|_| invalid("profile", "not a valid profile name"))?,
+            ),
+            Request::RefreshBlocklist { name } => {
+                let parsed = SubscriptionName::new(&name);
+                if parsed.as_str().is_empty() {
+                    return Err(invalid("subscription", "empty name"));
+                }
+                Self::RefreshBlocklist(parsed)
+            }
+            Request::PauseFiltering { minutes } => Self::PauseFiltering(
+                NonZeroU32::new(minutes).ok_or_else(|| invalid("minutes", "must be at least 1"))?,
+            ),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type R = Result<(), Box<dyn std::error::Error>>;
+
+    fn answer(verdict: &str) -> Request {
+        Request::AnswerPrompt {
+            prompt_id: 9,
+            scope: scope::PROCESS_ANY.into(),
+            verdict: verdict.into(),
+            duration: "once".into(),
+        }
+    }
+
+    #[test]
+    fn answer_prompt_parses_into_a_decision() -> R {
+        let cmd = Command::try_from(answer("allow"))?;
+        assert_eq!(
+            cmd,
+            Command::Answer {
+                id: PromptId(9),
+                decision: Decision {
+                    verdict: Verdict::Allow,
+                    duration: RuleDuration::Once,
+                    scope: RuleScope::ProcessAny,
+                },
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bad_strings_are_refused() {
+        assert!(Command::try_from(answer("maybe")).is_err());
+        assert!(Command::try_from(Request::SetMode { mode: "x".into() }).is_err());
+        assert!(Command::try_from(Request::PauseFiltering { minutes: 0 }).is_err());
+        assert!(
+            Command::try_from(Request::DeleteRule {
+                name: "../x".into()
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rule_dto_builds_a_rule() -> R {
+        let dto = RuleDto {
+            name: "allow-curl".into(),
+            description: String::new(),
+            enabled: true,
+            precedence: false,
+            nolog: false,
+            action: "allow".into(),
+            duration: "always".into(),
+            operator: OperatorDto {
+                kind: "simple".into(),
+                operand: "process.path".into(),
+                data: "/usr/bin/curl".into(),
+                sensitive: false,
+                list: Vec::new(),
+            },
+            created: 5,
+        };
+        let rule = Rule::try_from(&dto)?;
+        assert_eq!(rule.name.as_str(), "allow-curl");
+        assert_eq!(rule.operator.data(), "/usr/bin/curl");
+        let mut bad = dto;
+        bad.operator.kind = "regexp".into();
+        bad.operator.data = "(".into();
+        assert!(Rule::try_from(&bad).is_err());
+        Ok(())
+    }
+}

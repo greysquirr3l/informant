@@ -1,0 +1,7 @@
+//! Secondary (driven) adapters: implementations of the port traits declared
+//! in application handlers (storage, network, system integration).
+pub mod agent_client;
+pub mod config_file;
+pub mod daemon_link;
+pub mod notifier;
+pub mod sqlite;

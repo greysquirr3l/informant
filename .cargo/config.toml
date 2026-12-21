@@ -1,0 +1,8 @@
+[alias]
+l = "clippy --all-targets --all-features"
+
+# Dependency cooldown: ignore versions published in the last 7 days unless
+# already locked. On cargo 1.100.1 there is no `[resolver] minimum-publish-age`
+# in Cargo.toml or config; the accepted key is `registry.global-min-publish-age`.
+[registry]
+global-min-publish-age = "7 days"
