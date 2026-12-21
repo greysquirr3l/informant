@@ -1,5 +1,6 @@
 //! Runtime configuration: resolved paths, shutdown grace and startup errors.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use crate::adapters::primary::ipc::socket_path;
 use crate::adapters::secondary::blocklist_store::{self, BlocklistPaths};
 use crate::adapters::secondary::config_file;
 use crate::adapters::secondary::profiles_store;
+use crate::adapters::secondary::sqlite;
 
 /// How long shutdown waits for one owned task or connection to drain.
 pub(crate) const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -114,11 +116,8 @@ impl AgentConfig {
         let absolute = |name: &str| env(name).filter(|value| Path::new(value).is_absolute());
         let runtime_dir = absolute("XDG_RUNTIME_DIR").ok_or(AgentError::NoRuntimeDir)?;
         let ipc_socket = socket_path(Path::new(&runtime_dir));
-        let state_base = absolute("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| absolute("HOME").map(|home| Path::new(&home).join(".local/state")))
+        let history_path = sqlite::history_path(|name| env(name).map(OsString::from))
             .ok_or(AgentError::NoStateDir)?;
-        let history_path = state_base.join("informant").join("history.sqlite3");
         let config_path =
             config_file::default_path(|key| env(key)).ok_or(AgentError::NoConfigDir)?;
         let profiles_path =

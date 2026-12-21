@@ -124,8 +124,9 @@ impl ChildWindowLauncher {
     }
 
     /// Number of child handles currently retained.
+    #[cfg(test)]
     #[must_use]
-    pub fn live_count(&self) -> usize {
+    pub(crate) fn live_count(&self) -> usize {
         self.lock().len()
     }
 }

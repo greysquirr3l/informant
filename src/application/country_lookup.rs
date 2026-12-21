@@ -217,8 +217,9 @@ impl<D: CountryDatabase> CountryLookup<D> {
     }
 
     /// Number of cached addresses, bounded by [`CACHE_CAPACITY`].
+    #[cfg(test)]
     #[must_use]
-    pub fn cached_len(&self) -> usize {
+    pub(crate) fn cached_len(&self) -> usize {
         self.cache.len()
     }
 }

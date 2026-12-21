@@ -1,5 +1,8 @@
-//! Sparklemotion/GPUI windows: the shared theme, the embedded stylesheet set and
-//! the component gallery. The agent never loads this module (`gui` feature).
+//! Sparklemotion/GPUI windows and their shared stylesheet set.
+//!
+//! Contains the theme, the embedded stylesheets, the component gallery, the
+//! monitor and prompt windows, and the rules, profiles and blocklists views.
+//! The agent never loads this module (`gui` feature).
 
 pub mod assets;
 pub mod blocklists;

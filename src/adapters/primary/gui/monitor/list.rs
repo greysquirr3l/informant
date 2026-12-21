@@ -7,8 +7,6 @@
 //! native context menu (copy fields, Allow/Deny rule creation via IPC).
 
 use std::num::NonZeroU32;
-#[cfg(test)]
-use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
@@ -40,41 +38,6 @@ const MENU_ITEM_HEIGHT: f32 = 30.0;
 const MENU_SEPARATOR_HEIGHT: f32 = 9.0;
 /// Minimum gap kept between the menu and the window edges.
 const MENU_MARGIN: f32 = 8.0;
-
-/// First and last visible row indices for a uniform-height list.
-///
-/// Pure arithmetic used by the HTML fallback and by tests of the native list's
-/// range. Returns an empty range when there is nothing to show.
-#[cfg(test)]
-#[must_use]
-pub(super) fn visible_range(
-    item_count: usize,
-    scroll_offset: f32,
-    viewport_height: f32,
-    row_height: f32,
-) -> Range<usize> {
-    if item_count == 0 || row_height <= 0.0 || viewport_height <= 0.0 {
-        return 0..0;
-    }
-    let offset = scroll_offset.max(0.0);
-    let first = clamp_index((offset / row_height).floor(), item_count);
-    let last = clamp_index(((offset + viewport_height) / row_height).ceil(), item_count);
-    first..last.max(first)
-}
-
-#[cfg(test)]
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "pixel offsets are non-negative and the result is clamped to the item count"
-)]
-fn clamp_index(value: f32, max: usize) -> usize {
-    if value <= 0.0 {
-        0
-    } else {
-        (value as usize).min(max)
-    }
-}
 
 /// One row of the context menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -751,36 +714,6 @@ fn menu_item<A: Fn(&mut App) + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn visible_range_handles_edges_and_scrolling() {
-        assert_eq!(visible_range(0, 0.0, 360.0, 36.0), 0..0, "empty list");
-        assert_eq!(visible_range(10, 0.0, 0.0, 36.0), 0..0, "zero viewport");
-        assert_eq!(visible_range(10, 0.0, 360.0, 0.0), 0..0, "zero row");
-        assert_eq!(visible_range(100, 0.0, 360.0, 36.0), 0..10, "one screenful");
-        assert_eq!(visible_range(100, 36.0, 360.0, 36.0), 1..11, "one row down");
-        assert_eq!(
-            visible_range(100, 18.0, 360.0, 36.0),
-            0..11,
-            "partial top row"
-        );
-        assert_eq!(
-            visible_range(100, 36.0, 90.0, 36.0),
-            1..4,
-            "partial bottom row"
-        );
-        assert_eq!(
-            visible_range(100, 5000.0, 360.0, 36.0),
-            100..100,
-            "past the end"
-        );
-        assert_eq!(visible_range(15, 720.0, 360.0, 36.0), 15..15, "clamped");
-        assert_eq!(
-            visible_range(15, -50.0, 360.0, 36.0),
-            0..10,
-            "negative offset"
-        );
-    }
 
     #[test]
     fn menu_entries_carry_copy_fields_and_nine_rule_actions() {

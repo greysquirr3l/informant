@@ -365,7 +365,8 @@ impl PromptQueue {
     }
 
     /// Retained auto-answered prompts, in creation order.
-    pub fn auto_answered(&self) -> impl Iterator<Item = &PendingPrompt> {
+    #[cfg(test)]
+    pub(crate) fn auto_answered(&self) -> impl Iterator<Item = &PendingPrompt> {
         self.prompts
             .iter()
             .filter(|p| matches!(p.state, PromptState::AutoAnswered { .. }))

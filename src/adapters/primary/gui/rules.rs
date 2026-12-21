@@ -30,7 +30,7 @@ use sparklemotion::domain::ids::NodeId;
 
 use crate::adapters::primary::cli::rules_io::{self, RuleFileDto, RuleFileEntry, RuleFileOperator};
 use crate::adapters::secondary::agent_client::AgentClient;
-use crate::adapters::secondary::sqlite::{Mode, SqliteStore};
+use crate::adapters::secondary::sqlite::{Mode, SqliteStore, default_history_path};
 use crate::application::connections_vm::rule_to_dto;
 use crate::application::ipc::{OperatorDto, Request, Response, RuleDto};
 use crate::application::query_events::{QueryEvents, RuleUsage};
@@ -268,21 +268,6 @@ fn fetch_rules(socket: &Path) -> Result<Vec<Rule>, String> {
 fn rules_unavailable_status(error: &str) -> String {
     let reason = error.strip_prefix("unavailable: ").unwrap_or(error);
     format!("rules unavailable: {reason}")
-}
-
-/// `$XDG_STATE_HOME/informant/history.sqlite3`, else
-/// `$HOME/.local/state/informant/history.sqlite3`, mirroring the monitor.
-fn default_history_path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".local").join("state"))
-        })?;
-    Some(state.join("informant").join("history.sqlite3"))
 }
 
 fn read_usage() -> Result<Vec<RuleUsage>, String> {

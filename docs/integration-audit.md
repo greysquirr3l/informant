@@ -147,6 +147,12 @@ No critical or high-severity findings remain after F-01. F-02 is fail-closed (th
 - **Impact:** No runtime path is broken by these, but the public surface claims APIs that the
   binary never exercises. The audit script found no `pub` item with zero references at all; these
   are the items whose references are test-only or self-test identity references.
+- **Resolution (T29):** `run_blocklists_window`, `BlocklistsError` and the blocklists
+  `WINDOW_TITLE` are deleted, and the test-only accessors are now `#[cfg(test)] pub(crate)`:
+  `PromptQueue::auto_answered`, `PromptFlow::slot_count`, `ConnectionsModel::event_count` and
+  `ingest_parts`, `SwitchState::is_on`/`is_pending`, `settle_toggle`, `CountryLookup::cached_len`,
+  `DaemonLinkAdapter::pending_len`, `ChildWindowLauncher::live_count` and `SqliteStore::open_in_memory`.
+  Per-item evidence is in `docs/stub-audit.md`.
 
 ### F-06 — `PostAlert` records are buffered but never surfaced (Low, reported)
 

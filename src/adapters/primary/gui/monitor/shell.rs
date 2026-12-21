@@ -27,6 +27,7 @@ use super::client::{self, ActivityOutcome, HistoryOutcome};
 use super::html::{self, DaemonState, ShellRender, Tab};
 use super::list::ConnectionsList;
 use super::live::{LiveBatch, LiveFeed, LiveSink};
+use crate::adapters::secondary::sqlite::default_history_path;
 use crate::application::activity_chart::{
     ActivityVm, LiveEvent, Range, changed_stats, live_events, query_has_span, stat_values,
     with_span, without_span,
@@ -279,7 +280,7 @@ impl ShellState {
         self.activity_generation = self.activity_generation.wrapping_add(1);
         let generation = self.activity_generation;
         let socket = self.socket.clone();
-        let history_path = client::default_history_path();
+        let history_path = default_history_path();
         let activity_path = history_path.clone();
         let now = client::now_nanos();
         let offset = client::utc_offset_secs();
@@ -403,7 +404,7 @@ impl ShellState {
     fn load_activity(&mut self, range: Range, cx: &mut Context<'_, Self>) {
         self.activity_generation = self.activity_generation.wrapping_add(1);
         let generation = self.activity_generation;
-        let Some(path) = client::default_history_path() else {
+        let Some(path) = default_history_path() else {
             self.activity =
                 ActivityVm::Unavailable("No history location is configured.".to_owned());
             self.activity_span.set(None);
@@ -490,7 +491,7 @@ impl ShellState {
     }
 
     fn load_more_history(&mut self, cx: &mut Context<'_, Self>) {
-        let Some(path) = client::default_history_path() else {
+        let Some(path) = default_history_path() else {
             self.history_more = false;
             self.render_page(cx);
             return;

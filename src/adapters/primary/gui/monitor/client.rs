@@ -4,10 +4,12 @@
 //! foreground thread) and talks to the agent through the same blocking
 //! `AgentClient` the other windows use. The window process never starts tokio.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::secondary::agent_client::AgentClient;
+#[cfg(test)]
+use crate::adapters::secondary::sqlite::default_history_path;
 use crate::adapters::secondary::sqlite::{Mode, SqliteStore};
 use crate::application::activity_chart::{ActivityChart, ActivityData, ChartNow, Range};
 use crate::application::ipc::{Request, Response, RuleDto, SnapshotDto};
@@ -60,22 +62,6 @@ pub(super) fn now_nanos() -> i64 {
 /// tokens use UTC. Documented instead of reading `/etc/localtime`.
 pub(super) const fn utc_offset_secs() -> i32 {
     0
-}
-
-/// `$XDG_STATE_HOME/informant/history.sqlite3`, else
-/// `$HOME/.local/state/informant/history.sqlite3`, or `None` when neither
-/// variable names an absolute directory.
-pub(super) fn default_history_path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".local").join("state"))
-        })?;
-    Some(state.join("informant").join("history.sqlite3"))
 }
 
 fn request_once(socket: &Path, request: &Request) -> Result<Response, String> {

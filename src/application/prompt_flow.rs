@@ -235,8 +235,9 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
     }
 
     /// Number of live slots (open prompts with a registered waiter list).
+    #[cfg(test)]
     #[must_use]
-    pub fn slot_count(&self) -> usize {
+    pub(crate) fn slot_count(&self) -> usize {
         self.lock().slots.len()
     }
 

@@ -2,6 +2,7 @@
 //! docs/css-techniques.md deny-list.
 
 use super::assets::{COMPONENTS_CSS, GALLERY_HTML, PROMPT_CSS, THEME_CSS};
+use super::rules_html::RULES_CSS;
 use super::tokens::{declarations, strip_comments};
 
 /// One CSS rule: its prelude (`.a, .b` or `@media ...`) and the raw text between its braces.
@@ -100,6 +101,7 @@ fn every_keyframes_is_disabled_by_both_reduced_motion_paths() {
         ("components.css", COMPONENTS_CSS),
         ("theme.css", THEME_CSS),
         ("prompt.css", PROMPT_CSS),
+        ("rules.css", RULES_CSS),
     ] {
         let css = strip_comments(css);
         let rules = parse_rules(&css);
@@ -215,10 +217,12 @@ fn every_custom_property_used_by_components_is_declared() {
     // Per-instance values set inline in markup.
     declared.push("i".to_owned());
     let prompt = strip_comments(PROMPT_CSS);
+    let rules = strip_comments(RULES_CSS);
     for (file, css) in [
         ("components.css", &components),
         ("gallery.html", &GALLERY_HTML.to_owned()),
         ("prompt.css", &prompt),
+        ("rules.css", &rules),
     ] {
         for used in var_uses(css) {
             assert!(
@@ -260,6 +264,7 @@ fn the_deny_list_from_css_techniques_stays_out() {
         ("components.css", COMPONENTS_CSS),
         ("gallery.html", GALLERY_HTML),
         ("prompt.css", PROMPT_CSS),
+        ("rules.css", RULES_CSS),
     ] {
         let css = strip_comments(css);
         for word in banned {

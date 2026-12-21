@@ -182,8 +182,9 @@ impl DaemonLinkAdapter {
     }
 
     /// Requests currently waiting for a reply.
+    #[cfg(test)]
     #[must_use]
-    pub fn pending_len(&self) -> usize {
+    pub(crate) fn pending_len(&self) -> usize {
         self.inner.state().pending.len()
     }
 }

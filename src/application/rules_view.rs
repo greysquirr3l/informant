@@ -209,14 +209,16 @@ impl SwitchState {
     }
 
     /// Whether the switch shows on.
+    #[cfg(test)]
     #[must_use]
-    pub const fn is_on(self) -> bool {
+    pub(crate) const fn is_on(self) -> bool {
         matches!(self, Self::On | Self::PendingOn)
     }
 
     /// Whether the switch is waiting for the daemon's reply.
+    #[cfg(test)]
     #[must_use]
-    pub const fn is_pending(self) -> bool {
+    pub(crate) const fn is_pending(self) -> bool {
         matches!(self, Self::PendingOff | Self::PendingOn)
     }
 }
@@ -458,8 +460,9 @@ pub struct ToggleSettlement {
 ///
 /// The toggle settles on `target` only when `reply_ok`; on an error the rule
 /// reverts to `current`.
+#[cfg(test)]
 #[must_use]
-pub const fn settle_toggle(current: bool, target: bool, reply_ok: bool) -> ToggleSettlement {
+pub(crate) const fn settle_toggle(current: bool, target: bool, reply_ok: bool) -> ToggleSettlement {
     if reply_ok {
         ToggleSettlement {
             enabled: target,

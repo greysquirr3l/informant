@@ -12,15 +12,10 @@
 //! `cx.background_spawn` through the blocking [`AgentClient`], and only the
 //! resulting view-model update touches the entity.
 
-use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui::{
-    App, Bounds, Context, Entity, Render, SharedString, Task, WeakEntity, Window, WindowBounds,
-    WindowOptions, div, prelude::*, px, size,
-};
+use gpui::{App, Context, Entity, Render, SharedString, Task, WeakEntity, Window, div, prelude::*};
 use sparklemotion::adapters::primary::document::{DocumentHandle, HtmlDocument};
 use sparklemotion::domain::ids::NodeId;
 
@@ -31,23 +26,12 @@ use crate::application::ipc::{BlocklistsDto, NoArgs, Request, Response};
 use super::assets::document;
 use super::blocklists_html::body as page_body;
 use super::error_text::describe_error;
-use super::gallery::APP_ID;
 use super::theme::{ThemeMode, detect_reduced_motion, detect_system};
 
-/// Window title when run standalone.
-pub const WINDOW_TITLE: &str = "Informant \u{2014} Blocklists";
 /// Timeout for list and admin requests.
 const UI_TIMEOUT: Duration = Duration::from_secs(10);
 /// Refreshing downloads a remote list, so the reply can take minutes.
 const CLIENT_REFRESH_TIMEOUT: Duration = Duration::from_secs(240);
-
-/// Why the standalone Blocklists window could not open.
-#[derive(Debug, thiserror::Error)]
-pub enum BlocklistsError {
-    /// No window could be opened (for example without a display).
-    #[error("could not open the blocklists window: {0}")]
-    Window(String),
-}
 
 /// A user action read from the document's data attributes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -414,43 +398,6 @@ impl Render for BlocklistsView {
     }
 }
 
-/// Opens the Blocklists screen in its own window and blocks until it closes.
-///
-/// Used for development and visual checks; the shipped monitor mounts
-/// [`BlocklistsView`] inside its shell (T20).
-///
-/// # Errors
-///
-/// Returns [`BlocklistsError::Window`] when no window can be opened (for
-/// example without a display).
-pub fn run_blocklists_window(socket: PathBuf) -> Result<(), BlocklistsError> {
-    let failure: Rc<RefCell<Option<BlocklistsError>>> = Rc::new(RefCell::new(None));
-    gpui_platform::application().run({
-        let failure = Rc::clone(&failure);
-        move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(1000.0), px(760.0)), cx);
-            let opened = cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    app_id: Some(APP_ID.to_owned()),
-                    ..Default::default()
-                },
-                |window, cx| {
-                    window.set_window_title(WINDOW_TITLE);
-                    let socket = socket.clone();
-                    cx.new(|cx| BlocklistsView::new(socket, cx))
-                },
-            );
-            if let Err(error) = opened {
-                *failure.borrow_mut() = Some(BlocklistsError::Window(error.to_string()));
-                return;
-            }
-            cx.activate(true);
-        }
-    });
-    failure.borrow_mut().take().map_or(Ok(()), Err)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -471,14 +418,6 @@ mod tests {
             kind: kind.map(ToOwned::to_owned),
             refresh: refresh.map(ToOwned::to_owned),
         }
-    }
-
-    #[test]
-    fn window_identity_matches_the_desktop_file_convention() {
-        assert_eq!(APP_ID, "io.github.greysquirr3l.informant.monitor");
-        assert!(WINDOW_TITLE.starts_with("Informant"));
-        let entry: fn(PathBuf) -> Result<(), BlocklistsError> = run_blocklists_window;
-        let _ = entry;
     }
 
     #[test]

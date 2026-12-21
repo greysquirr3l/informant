@@ -2,7 +2,7 @@
 //!
 //! Shows every component in every state. Dark/light and reduced-motion are
 //! toggled from Rust through the `<body>` class, the same way the real windows
-//! will set them.
+//! set them.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -14,7 +14,7 @@ use gpui::{
 use sparklemotion::adapters::primary::document::{DocumentEvent, HtmlDocument};
 
 use super::assets::gallery_document;
-use super::theme::{Theme, ThemeError, ThemeMode, detect_system};
+use super::theme::{Theme, ThemeError, ThemeMode, detect_reduced_motion, detect_system};
 
 /// Compositor class of the gallery window (it is a monitor page).
 pub const APP_ID: &str = "io.github.greysquirr3l.informant.monitor";
@@ -214,8 +214,9 @@ fn open(cx: &mut App, mode: ThemeMode, reduce_motion: bool) -> Result<(), Galler
 
 /// Opens the component gallery in a native window and blocks until it closes.
 ///
-/// The palette starts from the environment (`INFORMANT_THEME`, `GTK_THEME`).
-/// Both toggles in the toolbar flip a `<body>` class from Rust.
+/// The palette and reduced-motion preference start from the environment
+/// (`INFORMANT_THEME`, `GTK_THEME`, `INFORMANT_REDUCE_MOTION`). Both toggles in
+/// the toolbar flip a `<body>` class from Rust.
 ///
 /// # Errors
 ///
@@ -223,11 +224,12 @@ fn open(cx: &mut App, mode: ThemeMode, reduce_motion: bool) -> Result<(), Galler
 /// load, or no window can be opened (for example without a display).
 pub fn run_gallery() -> Result<(), GalleryError> {
     let mode = detect_system(|key| std::env::var(key).ok());
+    let reduce_motion = detect_reduced_motion(|key| std::env::var(key).ok());
     let failure: Rc<RefCell<Option<GalleryError>>> = Rc::new(RefCell::new(None));
     gpui_platform::application().run({
         let failure = Rc::clone(&failure);
         move |cx: &mut App| {
-            if let Err(error) = open(cx, mode, false) {
+            if let Err(error) = open(cx, mode, reduce_motion) {
                 *failure.borrow_mut() = Some(error);
                 return;
             }

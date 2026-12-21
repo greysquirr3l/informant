@@ -15,9 +15,10 @@ mod schema;
 mod tests;
 mod writer;
 
+use std::ffi::OsString;
 use std::fs::{DirBuilder, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
@@ -35,6 +36,37 @@ use crate::domain::value::RuleName;
 )]
 fn db(e: rusqlite::Error) -> StoreError {
     StoreError::Sqlite(e.to_string())
+}
+
+/// Resolve the history database path from `XDG_STATE_HOME` and `HOME`.
+///
+/// `lookup` returns the value of the named environment variable; empty and
+/// relative values are ignored. Returns `None` when neither variable names an
+/// absolute directory.
+///
+/// The database lives at `$XDG_STATE_HOME/informant/history.sqlite3`, falling
+/// back to `$HOME/.local/state/informant/history.sqlite3`.
+#[must_use]
+pub(crate) fn history_path(lookup: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let absolute = |name: &str| {
+        lookup(name)
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let state = absolute("XDG_STATE_HOME")
+        .or_else(|| absolute("HOME").map(|home| home.join(".local").join("state")))?;
+    Some(state.join("informant").join("history.sqlite3"))
+}
+
+/// The default history database path from the process environment.
+///
+/// `$XDG_STATE_HOME/informant/history.sqlite3`, else
+/// `$HOME/.local/state/informant/history.sqlite3`, or `None` when neither
+/// variable names an absolute directory.
+#[cfg(feature = "gui")]
+#[must_use]
+pub(crate) fn default_history_path() -> Option<PathBuf> {
+    history_path(|name| std::env::var_os(name))
 }
 
 /// How a store is opened.
@@ -92,7 +124,8 @@ impl SqliteStore {
     ///
     /// # Errors
     /// Fails when the database cannot be created.
-    pub fn open_in_memory() -> Result<Self, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn open_in_memory() -> Result<Self, StoreError> {
         Self::configure(
             Connection::open_in_memory().map_err(db)?,
             Mode::ReadWrite,
@@ -259,5 +292,49 @@ mod usage_tests {
         assert_eq!(second.hits, 1);
         assert_eq!(second.last_hit_nanos, 3_000);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+
+    fn history_path_from(pairs: &[(&str, &str)]) -> Option<PathBuf> {
+        history_path(|name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(*value))
+        })
+    }
+
+    #[test]
+    fn prefers_an_absolute_xdg_state_home() {
+        let path = history_path_from(&[("XDG_STATE_HOME", "/state"), ("HOME", "/home/u")]);
+        assert_eq!(
+            path,
+            Some(PathBuf::from("/state/informant/history.sqlite3"))
+        );
+    }
+
+    #[test]
+    fn falls_back_to_home_local_state() {
+        let path = history_path_from(&[("XDG_STATE_HOME", "relative"), ("HOME", "/home/u")]);
+        assert_eq!(
+            path,
+            Some(PathBuf::from(
+                "/home/u/.local/state/informant/history.sqlite3"
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_relative_or_missing_directories() {
+        assert_eq!(history_path_from(&[]), None);
+        assert_eq!(
+            history_path_from(&[("XDG_STATE_HOME", "state"), ("HOME", "home")]),
+            None
+        );
+        assert_eq!(history_path_from(&[("HOME", "")]), None);
     }
 }

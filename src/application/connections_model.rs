@@ -18,11 +18,16 @@ use crate::application::connections_vm::{
 use crate::application::country_lookup::{Country, DynCountryLookup};
 use crate::application::ipc::EventDto;
 use crate::application::query_events::StoredEvent;
+#[cfg(test)]
 use crate::domain::connection::EventRow;
 use crate::domain::rule::Rule;
-use crate::domain::search::{self, DecidedBy, Group, GroupBy, Query, RowFacts, Term, Token};
+#[cfg(test)]
+use crate::domain::search::RowFacts;
+use crate::domain::search::{self, DecidedBy, Group, GroupBy, Query, Term, Token};
 use crate::domain::tidy::{rule_summary, rules_for_connection};
-use crate::domain::value::{RuleName, Verdict};
+#[cfg(test)]
+use crate::domain::value::RuleName;
+use crate::domain::value::Verdict;
 
 /// The loaded state of the rule list shown in the inspector.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -77,8 +82,9 @@ impl ConnectionsModel {
     }
 
     /// Number of events currently kept.
+    #[cfg(test)]
     #[must_use]
-    pub const fn event_count(&self) -> usize {
+    pub(crate) const fn event_count(&self) -> usize {
         self.events.len()
     }
 
@@ -148,7 +154,11 @@ impl ConnectionsModel {
     }
 
     /// Add already-parsed rows, assigning ids. Used by fixtures and bulk loads.
-    pub fn ingest_parts(&mut self, parts: Vec<(EventRow, RowFacts, Option<RuleName>)>) -> usize {
+    #[cfg(test)]
+    pub(crate) fn ingest_parts(
+        &mut self,
+        parts: Vec<(EventRow, RowFacts, Option<RuleName>)>,
+    ) -> usize {
         let mut incoming = Vec::with_capacity(parts.len());
         for (row, facts, rule) in parts {
             let seq = self.next_seq;

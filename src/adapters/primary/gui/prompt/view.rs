@@ -282,15 +282,11 @@ pub(super) fn render_body(view: &PromptView, ui: &PromptUiState, pending: &[Pend
     let details_html = details_markup(ui, &destination, &process_path);
     let notice_html = notice_markup(ui);
 
-    // TODO(T22): enable the add-user-rule and advanced-editor buttons once
-    // the rules editor has a backend to open; they ship disabled until then.
     format!(
         "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\
 <symbol id=\"p-app\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"5\" width=\"16\" height=\"14\" rx=\"3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M4 9h16\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/></symbol>\
 <symbol id=\"p-chev\" viewBox=\"0 0 24 24\"><path d=\"M8 9l4-4 4 4M8 15l4 4 4-4\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2.2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></symbol>\
-<symbol id=\"p-personadd\" viewBox=\"0 0 24 24\"><circle cx=\"10\" cy=\"8\" r=\"3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M4 20c0-3 3-5 6-5s6 2 6 5M19 8v6M16 11h6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"/></symbol>\
 <symbol id=\"p-info\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"/><path d=\"M12 11v6M12 7.5v.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linecap=\"round\"/></symbol>\
-<symbol id=\"p-pencil\" viewBox=\"0 0 24 24\"><path d=\"M4 20l4-1 11-11-3-3L5 16l-1 4z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\" stroke-linejoin=\"round\"/></symbol>\
 </svg>\
 <div class=\"p-card\">\
 <div class=\"p-icon\" aria-hidden=\"true\"><svg viewBox=\"0 0 24 24\"><use href=\"#p-app\"/></svg></div>\
@@ -298,9 +294,7 @@ pub(super) fn render_body(view: &PromptView, ui: &PromptUiState, pending: &[Pend
 <div class=\"p-headline\"><span class=\"p-headline-text\">{headline}</span>{badge_html}</div>\
 {status_html}\
 <div class=\"p-strip\" role=\"toolbar\" aria-label=\"Prompt actions\">\
-<button id=\"p-user-rule\" class=\"p-icon-btn p-icon-btn-off\" type=\"button\" aria-label=\"Add rule for a user\" disabled><svg viewBox=\"0 0 24 24\"><use href=\"#p-personadd\"/></svg></button>\
 <button id=\"p-info\" class=\"p-icon-btn\" type=\"button\" aria-label=\"Details\" aria-pressed=\"{info_pressed}\"><svg viewBox=\"0 0 24 24\"><use href=\"#p-info\"/></svg></button>\
-<button id=\"p-advanced\" class=\"p-icon-btn p-icon-btn-off\" type=\"button\" aria-label=\"Advanced rule editor\" disabled><svg viewBox=\"0 0 24 24\"><use href=\"#p-pencil\"/></svg></button>\
 </div>\
 </header>\
 <div class=\"p-body\">\
