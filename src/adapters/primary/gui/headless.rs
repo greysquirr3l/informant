@@ -114,8 +114,10 @@ mod tests {
 
     #[test]
     fn light_and_dark_galleries_render_and_differ() -> R {
+        // One directory per process: two concurrent test runs (or two
+        // feature configurations) must never read each other's PNGs.
         let dir = std::env::var_os("INFORMANT_GALLERY_OUT").map_or_else(
-            || std::env::temp_dir().join("informant-gallery"),
+            || std::env::temp_dir().join(format!("informant-gallery-{}", std::process::id())),
             Into::into,
         );
         std::fs::create_dir_all(&dir)?;
