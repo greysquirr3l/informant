@@ -1,0 +1,206 @@
+<style>
+  .g-page { padding: 24px 28px 48px; display: flex; flex-direction: column; gap: 28px; max-width: 1040px; }
+  .g-page h1 { margin: 0; font-size: 22px; }
+  .g-page h2 { margin: 0 0 10px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .g-row { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
+  .g-cell { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+  .g-cap { font-size: 11px; color: var(--muted); }
+  .g-col { display: flex; flex-direction: column; gap: 14px; }
+</style>
+<main class="g-page">
+  <svg width="0" height="0" style="position:absolute">
+    <symbol id="mg" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M10.5 18a7.5 7.5 0 1 1 0-15 7.5 7.5 0 0 1 0 15zM16 16l5 5"/></symbol>
+    <symbol id="ck" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" d="M5 12.5l4.5 4.5L19 7"/></symbol>
+    <symbol id="dd" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" d="M6 9l6 6 6-6"/></symbol>
+    <symbol id="fi" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M6 5v14M18 6l-7 6 7 6"/></symbol>
+    <symbol id="pv" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="nx" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="la" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" d="M18 5v14M6 6l7 6-7 6"/></symbol>
+  </svg>
+
+  <h1>Informant component gallery</h1>
+
+  <section id="g-buttons">
+    <h2>Buttons: Allow (primary), Deny (tonal), neutral</h2>
+    <div class="g-row">
+      <div class="g-cell"><button class="btn primary" type="button">Allow</button><span class="g-cap">default</span></div>
+      <div class="g-cell"><button class="btn primary is-hover" type="button">Allow</button><span class="g-cap">hover</span></div>
+      <div class="g-cell"><button class="btn primary is-pressed" type="button">Allow</button><span class="g-cap">pressed</span></div>
+      <div class="g-cell"><button class="btn primary" type="button" disabled>Allow</button><span class="g-cap">disabled</span></div>
+      <div class="g-cell"><button class="btn tonal" type="button">Deny</button><span class="g-cap">default</span></div>
+      <div class="g-cell"><button class="btn tonal is-hover" type="button">Deny</button><span class="g-cap">hover</span></div>
+      <div class="g-cell"><button class="btn tonal" type="button" disabled>Deny</button><span class="g-cap">disabled</span></div>
+      <div class="g-cell"><button class="btn neutral" type="button">Details</button><span class="g-cap">neutral</span></div>
+    </div>
+  </section>
+
+  <section id="g-group">
+    <h2>Connected button group</h2>
+    <div class="g-row">
+      <div class="g-cell">
+        <div class="btn-group">
+          <label><input type="radio" name="mode" value="alert">Alert</label>
+          <label><input type="radio" name="mode" value="silent" checked>Silent</label>
+          <label><input type="radio" name="mode" value="deny">Deny</label>
+        </div>
+        <span class="g-cap">one selected</span>
+      </div>
+      <div class="g-cell">
+        <div class="btn-group">
+          <label class="is-disabled"><input type="radio" name="mode2" value="app" disabled>App</label>
+          <label class="is-disabled"><input type="radio" name="mode2" value="domain" checked disabled>Domain</label>
+          <label class="is-disabled"><input type="radio" name="mode2" value="country" disabled>Country</label>
+        </div>
+        <span class="g-cap">disabled</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="g-split">
+    <h2>Split button and popover menu (unique anchor per instance)</h2>
+    <div class="g-row">
+      <div class="g-cell">
+        <div class="split" style="anchor-name: --split-allow">
+          <button type="button">Allow</button>
+          <button type="button" class="chev" popovertarget="menu-allow" aria-label="Choose duration"><svg width="14" height="14"><use href="#dd"/></svg></button>
+        </div>
+        <div id="menu-allow" popover class="menu" style="position-anchor: --split-allow">
+          <button class="menu-item" type="button">Once</button>
+          <button class="menu-item is-hover" type="button">Until quit</button>
+          <button class="menu-item" type="button">For 1 hour</button>
+          <button class="menu-item" type="button">Always</button>
+        </div>
+        <span class="g-cap">default (menu opens from the chevron)</span>
+      </div>
+      <div class="g-cell">
+        <div class="split" style="anchor-name: --split-deny">
+          <button type="button" class="is-hover">Deny</button>
+          <button type="button" class="chev" popovertarget="menu-deny" aria-label="Choose duration"><svg width="14" height="14"><use href="#dd"/></svg></button>
+        </div>
+        <div id="menu-deny" popover class="menu" style="position-anchor: --split-deny">
+          <button class="menu-item" type="button">Once</button>
+          <button class="menu-item" type="button">Always</button>
+        </div>
+        <span class="g-cap">hover</span>
+      </div>
+      <div class="g-cell">
+        <div class="split is-disabled" style="anchor-name: --split-off">
+          <button type="button" disabled>Allow</button>
+          <button type="button" class="chev" aria-label="Choose duration" disabled><svg width="14" height="14"><use href="#dd"/></svg></button>
+        </div>
+        <span class="g-cap">disabled</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="g-toggles">
+    <h2>Toggle switch and checkbox</h2>
+    <div class="g-row">
+      <div class="g-cell"><label class="switch"><input type="checkbox"><span class="thumb"></span></label><span class="g-cap">off</span></div>
+      <div class="g-cell"><label class="switch"><input type="checkbox" checked><span class="thumb"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg></span></label><span class="g-cap">on</span></div>
+      <div class="g-cell"><label class="switch is-pressed"><input type="checkbox" checked><span class="thumb"><svg viewBox="0 0 24 24"><polyline points="20 6 9 17 4 12"></polyline></svg></span></label><span class="g-cap">pressed</span></div>
+      <div class="g-cell"><label class="switch is-disabled"><input type="checkbox" disabled><span class="thumb"></span></label><span class="g-cap">disabled</span></div>
+      <div class="g-cell"><label class="check"><input type="checkbox"><span class="box"><svg viewBox="0 0 24 24"><path d="M3.5 12 L9 17.5 L20 6"/></svg></span>Unchecked</label><span class="g-cap">default</span></div>
+      <div class="g-cell"><label class="check"><input type="checkbox" checked><span class="box"><svg viewBox="0 0 24 24"><path d="M3.5 12 L9 17.5 L20 6"/></svg></span>Checked</label><span class="g-cap">checked</span></div>
+      <div class="g-cell"><label class="check is-hover"><input type="checkbox"><span class="box"><svg viewBox="0 0 24 24"><path d="M3.5 12 L9 17.5 L20 6"/></svg></span>Hover</label><span class="g-cap">hover</span></div>
+      <div class="g-cell"><label class="check is-disabled"><input type="checkbox" disabled><span class="box"><svg viewBox="0 0 24 24"><path d="M3.5 12 L9 17.5 L20 6"/></svg></span>Disabled</label><span class="g-cap">disabled</span></div>
+    </div>
+  </section>
+
+  <section id="g-fields">
+    <h2>Floating-label input</h2>
+    <div class="g-row">
+      <div class="g-cell"><div class="field"><input type="text" id="f-empty"><label for="f-empty">Destination host</label></div><span class="g-cap">empty</span></div>
+      <div class="g-cell"><div class="field is-focused"><input type="text" id="f-focus"><label for="f-focus">Destination host</label></div><span class="g-cap">focused</span></div>
+      <div class="g-cell"><div class="field has-text"><input type="text" id="f-text" value="example.org"><label for="f-text">Destination host</label></div><span class="g-cap">has text (class set by Rust)</span></div>
+      <div class="g-cell"><div class="field is-disabled"><input type="text" id="f-off" disabled><label for="f-off">Destination host</label></div><span class="g-cap">disabled</span></div>
+    </div>
+  </section>
+
+  <section id="g-search">
+    <h2>Compact token search</h2>
+    <div class="g-col">
+      <div class="g-cell"><search class="sb"><svg><use href="#mg"/></svg><input placeholder="Search connections  (app:  denied  since:1h)"><button class="clear" aria-label="Clear">&#x2715;</button></search><span class="g-cap">empty</span></div>
+      <div class="g-cell">
+        <search class="sb" style="anchor-name: --sb-chips"><svg><use href="#mg"/></svg><div class="chips"><span class="chip">app:firefox<button aria-label="Remove app:firefox">&#x2715;</button></span><span class="chip deny">denied<button aria-label="Remove denied">&#x2715;</button></span><span class="chip">since:1h<button aria-label="Remove since:1h">&#x2715;</button></span></div><input value="github"><button class="clear" aria-label="Clear">&#x2715;</button></search>
+        <div id="sb-suggest" popover class="menu sb-menu" style="position-anchor: --sb-chips"><div class="menu-item"><b>app:</b>firefox, curl, steam</div><div class="menu-item"><b>dst:</b>domain or IP</div><div class="menu-item"><b>denied</b>only denied</div></div>
+        <span class="g-cap">chips (clear via :has(.chip))</span>
+      </div>
+      <div class="g-cell"><search class="sb has-text"><svg><use href="#mg"/></svg><input value="telemetry"><button class="clear" aria-label="Clear">&#x2715;</button></search><span class="g-cap">typed text, .has-text</span></div>
+      <div class="g-cell"><search class="sb collapsed"><svg><use href="#mg"/></svg><input placeholder="Search"></search><span class="g-cap">icon only, expands on focus</span></div>
+    </div>
+  </section>
+
+  <section id="g-filters">
+    <h2>Filter chips, select, active-filters bar</h2>
+    <div class="g-col">
+      <div class="filters" role="group" aria-label="Filter connections">
+        <button class="fc" aria-pressed="true"><svg class="ck"><use href="#ck"/></svg>All<span class="n">4,812</span></button>
+        <button class="fc" aria-pressed="false">Denied<span class="n">212</span></button>
+        <button class="fc is-hover" aria-pressed="false">Allowed<span class="n">4,590</span></button>
+        <button class="fc" aria-pressed="false">Silent<span class="n">31</span></button>
+        <button class="fc" aria-pressed="false" disabled>Pending<span class="n">0</span></button>
+      </div>
+      <div class="g-cell">
+        <button class="sel" popovertarget="menu-group" style="anchor-name: --sel-group">Group by: App<svg width="14" height="14"><use href="#dd"/></svg></button>
+        <div id="menu-group" popover class="menu" style="position-anchor: --sel-group"><button class="menu-item" type="button" aria-selected="true">App</button><button class="menu-item" type="button">Domain</button><button class="menu-item" type="button">Country</button></div>
+      </div>
+      <div class="fade-row"><div class="filters"><button class="fc" aria-pressed="false">Recently modified</button><button class="fc" aria-pressed="true"><svg class="ck"><use href="#ck"/></svg>Recently used</button><button class="fc" aria-pressed="false">Unused</button><button class="fc" aria-pressed="false">Deny rules</button><button class="fc" aria-pressed="false">Temporary</button><button class="fc" aria-pressed="false">Tidy Up findings</button></div></div>
+      <div class="active-filters"><span>3 filters</span><span>&middot;</span><span>Denied, app:firefox, since:1h</span><span class="grow"></span><a href="#">Clear all</a></div>
+    </div>
+  </section>
+
+  <section id="g-pager">
+    <h2>Pager and section tabs</h2>
+    <div class="g-row">
+      <div class="g-col">
+        <span class="g-cap">Showing 51&ndash;100 of 4,812</span>
+        <nav class="pager" aria-label="Pagination" style="width: 560px">
+          <button aria-label="First page"><svg><use href="#fi"/></svg></button><button aria-label="Previous page"><svg><use href="#pv"/></svg></button>
+          <span class="pages"><button>1</button><button>2</button><button aria-current="page">3</button><button>4</button><button class="is-hover">5</button><span class="gap">&hellip;</span><button>48</button></span>
+          <span class="txt">Page 3 of 48</span>
+          <button aria-label="Next page"><svg><use href="#nx"/></svg></button><button aria-label="Last page"><svg><use href="#la"/></svg></button>
+        </nav>
+        <nav class="pager narrow" aria-label="Pagination" style="width: 340px">
+          <button disabled aria-label="Previous page"><svg><use href="#pv"/></svg></button><span class="txt">Page 1 of 48</span><button aria-label="Next page"><svg><use href="#nx"/></svg></button>
+        </nav>
+        <button class="load-more">Load 50 more &middot; 150 of 4,812</button>
+      </div>
+      <nav class="tabs" aria-label="Sections"><button aria-current="page">Connections</button><button>Rules</button><button>Profiles</button><button>Blocklists</button></nav>
+    </div>
+  </section>
+
+  <section id="g-status">
+    <h2>Status dot, thinking bar, skeleton</h2>
+    <div class="g-row">
+      <div class="g-cell"><span class="dot live"></span><span class="g-cap">connected, pulsing</span></div>
+      <div class="g-cell"><span class="dot"></span><span class="g-cap">allow</span></div>
+      <div class="g-cell"><span class="dot deny"></span><span class="g-cap">deny</span></div>
+      <div class="g-cell"><span class="dot silent live"></span><span class="g-cap">silent, pulsing</span></div>
+      <div class="g-cell"><span class="dot idle"></span><span class="g-cap">offline</span></div>
+      <div class="g-cell" style="width: 320px"><div class="thinking"></div><span class="g-cap">connecting to daemon</span></div>
+      <div class="g-cell">
+        <div class="skeleton-card"><div class="skeleton avatar"></div><div class="skeleton title"></div><div class="skeleton"></div><div class="skeleton short"></div></div>
+        <span class="g-cap">first load</span>
+      </div>
+    </div>
+  </section>
+
+  <section id="g-stats">
+    <h2>Stat counter tiles (numbers are text from Rust)</h2>
+    <div class="g-row">
+      <div class="stat"><span class="value">4,812</span><span class="label">Connections</span></div>
+      <div class="stat allow"><span class="value">4,590</span><span class="label">Allowed</span></div>
+      <div class="stat deny"><span class="value">212</span><span class="label">Denied / 24h</span></div>
+      <div class="stat silent"><span class="value">31</span><span class="label">Silent</span></div>
+    </div>
+  </section>
+
+  <section id="g-fab">
+    <h2>FAB menu</h2>
+    <div class="g-row">
+      <div class="g-cell"><div class="fab-menu"><div class="item-list"><button class="item" style="--i: 0">New rule</button><button class="item" style="--i: 1">Import</button><button class="item" style="--i: 2">New blocklist</button></div><button class="fab-btn">+</button></div><span class="g-cap">closed</span></div>
+      <div class="g-cell"><div class="fab-menu open"><div class="item-list"><button class="item" style="--i: 0">New rule</button><button class="item" style="--i: 1">Import</button><button class="item" style="--i: 2">New blocklist</button></div><button class="fab-btn">+</button></div><span class="g-cap">open</span></div>
+    </div>
+  </section>
+</main>

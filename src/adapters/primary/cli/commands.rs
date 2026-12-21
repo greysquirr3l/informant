@@ -69,6 +69,14 @@ pub enum CliError {
     /// Built without the `gui` feature.
     #[error("{0} needs the GUI; rebuild with: cargo install --features gui")]
     GuiDisabled(&'static str),
+    /// A window could not be opened.
+    #[error("could not open {what}: {reason}")]
+    Window {
+        /// Which window was asked for.
+        what: &'static str,
+        /// Why it did not open.
+        reason: String,
+    },
 }
 
 impl CliError {
@@ -105,21 +113,22 @@ pub fn run_agent(args: &AgentArgs) -> Result<(), CliError> {
 /// Hook for `informant monitor`.
 ///
 /// # Errors
-/// [`CliError::NotWiredYet`] with the `gui` feature (the window code plugs in
-/// here), [`CliError::GuiDisabled`] without it.
-pub const fn run_monitor(args: &MonitorArgs) -> Result<(), CliError> {
-    let what = if args.gallery {
-        "the gallery"
-    } else {
-        "the monitor"
-    };
-    gui_hook(what)
+/// [`CliError::NotWiredYet`] with the `gui` feature (the monitor window plugs
+/// in here), [`CliError::GuiDisabled`] without it, and [`CliError::Window`]
+/// when `--gallery` cannot open its window.
+pub fn run_monitor(args: &MonitorArgs) -> Result<(), CliError> {
+    debug!(gallery = args.gallery, "monitor window requested");
+    if args.gallery {
+        return gallery();
+    }
+    gui_hook("the monitor")
 }
 
 /// Hook for `informant prompt <id>`.
 ///
 /// # Errors
-/// Same as [`run_monitor`].
+/// [`CliError::NotWiredYet`] with the `gui` feature (the window code plugs in
+/// here), [`CliError::GuiDisabled`] without it.
 pub fn run_prompt(args: &PromptArgs) -> Result<(), CliError> {
     debug!(prompt = args.id.0, "prompt window requested");
     gui_hook("the prompt window")
@@ -133,6 +142,19 @@ const fn gui_hook(what: &'static str) -> Result<(), CliError> {
 #[cfg(not(feature = "gui"))]
 const fn gui_hook(what: &'static str) -> Result<(), CliError> {
     Err(CliError::GuiDisabled(what))
+}
+
+#[cfg(feature = "gui")]
+fn gallery() -> Result<(), CliError> {
+    crate::adapters::primary::gui::gallery::run_gallery().map_err(|error| CliError::Window {
+        what: "the component gallery",
+        reason: error.to_string(),
+    })
+}
+
+#[cfg(not(feature = "gui"))]
+const fn gallery() -> Result<(), CliError> {
+    Err(CliError::GuiDisabled("the gallery"))
 }
 
 /// Run the parsed command line, writing normal output to `out`.
@@ -389,7 +411,7 @@ mod tests {
         let (_, prompt) = run_args(&["--socket", "/x.sock", "prompt", "7"])?;
         let err = prompt.err().ok_or("succeeded")?;
         assert_eq!(err.exit_code(), 3);
-        let (_, monitor) = run_args(&["--socket", "/x.sock", "monitor", "--gallery"])?;
+        let (_, monitor) = run_args(&["--socket", "/x.sock", "monitor"])?;
         assert_eq!(monitor.err().ok_or("succeeded")?.exit_code(), 3);
         Ok(())
     }

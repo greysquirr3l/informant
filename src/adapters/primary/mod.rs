@@ -3,5 +3,7 @@
 
 pub mod cli;
 pub mod grpc;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod ipc;
 pub mod notification_actions;

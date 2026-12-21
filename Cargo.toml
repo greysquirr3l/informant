@@ -9,8 +9,8 @@ publish = false
 
 [features]
 default = ["gui", "tray"]
-# Empty placeholders; later tasks wire the optional dependencies.
-gui = []
+gui = ["dep:sparklemotion", "dep:gpui", "dep:gpui_platform"]
+# Empty placeholder; the tray task wires ksni.
 tray = []
 geoip = []
 
@@ -32,10 +32,10 @@ tokio = { version = "1", features = ["rt", "net", "sync", "time", "macros", "io-
 tokio-stream = { version = "0.1", features = ["net"] }
 tonic = { version = "0.14.10", features = ["gzip"] }
 tonic-prost = "0.14.10"
+sparklemotion = { path = "/home/ncampbell/Projects/rust/sparklemotion/crates/sparklemotion", version = "0.1.3", features = ["document"], optional = true }
+gpui = { package = "gpui-pre", version = "=0.3.15", optional = true }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"], optional = true }
 # Added by later tasks (optional, behind features):
-# sparklemotion = ...
-# gpui = ...
-# gpui_platform = ...
 # ksni = ...
 # maxminddb = ...
 
@@ -48,6 +48,10 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util", "rt-multi-thread"] }
 tower = { version = "0.5", features = ["util"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+gpui = { package = "gpui-pre", version = "=0.3.15", features = ["test-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland", "test-support"] }
+gpui_wgpu = { package = "gpui-pre-wgpu", version = "=0.3.15" }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [profile.dev]
 debug = "line-tables-only"

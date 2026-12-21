@@ -1,0 +1,65 @@
+//! The embedded stylesheets and the one function that composes a full document.
+
+use super::theme::ThemeMode;
+
+/// Colour tokens, shared with the native `Theme`.
+pub const THEME_CSS: &str = include_str!("../../../../assets/css/theme.css");
+
+/// The Material-style component families.
+pub const COMPONENTS_CSS: &str = include_str!("../../../../assets/css/components.css");
+
+/// The component gallery body fragment.
+pub const GALLERY_HTML: &str = include_str!("../../../../assets/html/gallery.html");
+
+/// Composes a full HTML document around `body_html`.
+///
+/// The theme class decides light or dark (Rust is the source of truth because
+/// the document view's `prefers-color-scheme` cannot be relied on), and
+/// `reduce_motion` adds the `reduce-motion` class that mirrors the
+/// reduced-motion media query. Both stylesheets are inlined so the document
+/// needs no resource loading.
+#[must_use]
+pub fn document(body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
+    let motion = if reduce_motion { " reduce-motion" } else { "" };
+    format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
+         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n</style></head>\
+         <body class=\"{}{motion}\">\n{body_html}\n</body></html>",
+        mode.body_class(),
+    )
+}
+
+/// The gallery as a full document.
+#[must_use]
+pub fn gallery_document(mode: ThemeMode, reduce_motion: bool) -> String {
+    document(GALLERY_HTML, mode, reduce_motion)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dark_document_without_reduced_motion() {
+        let doc = document("<p id=\"x\">hi</p>", ThemeMode::Dark, false);
+        assert!(doc.contains("<body class=\"theme-dark\">"));
+        assert!(doc.contains("<p id=\"x\">hi</p>"));
+        assert!(doc.contains("--surface:"));
+        assert!(doc.contains(".btn-group"));
+    }
+
+    #[test]
+    fn light_document_with_reduced_motion() {
+        let doc = document("", ThemeMode::Light, true);
+        assert!(doc.contains("<body class=\"theme-light reduce-motion\">"));
+        assert!(!doc.contains("theme-dark\">"));
+    }
+
+    #[test]
+    fn gallery_is_a_complete_document() {
+        let doc = gallery_document(ThemeMode::Dark, false);
+        assert!(doc.starts_with("<!doctype html>"));
+        assert!(doc.ends_with("</html>"));
+        assert!(doc.contains("Informant component gallery"));
+    }
+}

@@ -1,0 +1,477 @@
+/*
+ * Informant components. Every family names the walkthrough it came from and the
+ * fixture in docs/css-spike/ that proved it renders in sparklemotion. Colours
+ * come from theme.css tokens only. The layered shadow belongs to the primary
+ * action and to floating surfaces (menus); nothing else gets it.
+ */
+
+/* ---- hygiene (fixture 13) ---- */
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  line-height: 1.4;
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input[type=checkbox], input[type=radio] { accent-color: var(--accent); }
+/* scrollbar-gutter is unsupported: scrollers reserve their gutter with padding. */
+.scroll { overflow: auto; padding-inline-end: 12px; }
+
+/* ---- buttons: primary (Allow) and tonal (Deny). Layered lighting shadows
+   walkthrough, fixture 06. Pressed/hover/disabled have class twins for the gallery. ---- */
+.btn {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: 600;
+  transition: background-color .15s, translate .08s, box-shadow .08s;
+}
+.btn.tonal { background: var(--deny-tint); color: var(--deny); }
+.btn.tonal:hover, .btn.tonal.is-hover { background: color-mix(in srgb, var(--deny) 28%, var(--panel)); }
+.btn.tonal:active, .btn.tonal.is-pressed { translate: 0 1px; }
+.btn.neutral { background: var(--hover); color: var(--text); }
+.btn.neutral:hover, .btn.neutral.is-hover { background: color-mix(in srgb, var(--text) 14%, var(--panel)); }
+.btn.primary {
+  background: linear-gradient(color-mix(in srgb, var(--allow) 86%, white), var(--allow));
+  color: var(--on-allow);
+  box-shadow:
+    inset 0 1px 0 var(--highlight),
+    inset 0 -2px 0 #0003,
+    0 1px 2px var(--shadow),
+    0 8px 24px -6px var(--shadow);
+}
+.btn.primary:hover, .btn.primary.is-hover { background: linear-gradient(color-mix(in srgb, var(--allow) 76%, white), color-mix(in srgb, var(--allow) 92%, white)); }
+.btn.primary:active, .btn.primary.is-pressed { translate: 0 1px; box-shadow: inset 0 2px 4px #0004; }
+.btn:disabled, .btn.is-disabled { opacity: .38; cursor: default; }
+.btn svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---- connected button group: M3 connected button group (2026-11-23), fixture 01 ---- */
+.btn-group { display: flex; gap: 2px; width: 320px; }
+.btn-group label {
+  --in: 8px;
+  flex: 1;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 500;
+  cursor: pointer;
+  user-select: none;
+  border-radius: var(--l, var(--in)) var(--r, var(--in)) var(--r, var(--in)) var(--l, var(--in));
+  transition: border-radius .4s cubic-bezier(.34, 1.56, .64, 1), background .2s, color .2s;
+}
+.btn-group label:first-child { --l: 20px; }
+.btn-group label:last-child { --r: 20px; }
+.btn-group label:has(:checked) { --in: 20px; background: var(--accent); color: var(--on-accent); }
+.btn-group label:active { --in: 4px; }
+.btn-group label.is-disabled { opacity: .38; cursor: default; }
+.btn-group input { position: absolute; opacity: 0; pointer-events: none; }
+
+/* ---- split button + popover menu: M3 split button + popover + anchor (2026-10-28), fixture 02.
+   anchor-name must be unique per instance: set it inline on .split and position-anchor on its .menu. ---- */
+.split { display: inline-flex; border-radius: 9999px; overflow: hidden; background: var(--accent); color: var(--on-accent); }
+.split button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 8px 16px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  transition: background-color .2s;
+}
+.split button:hover, .split button.is-hover { background-color: #ffffff1f; }
+.split .chev { border-left: 1px solid #ffffff40; padding: 8px 12px; transition: rotate .25s ease; line-height: 1; }
+.split:has(+ :popover-open) .chev { rotate: 180deg; }
+.split.is-disabled { opacity: .38; pointer-events: none; }
+.menu {
+  border: 1px solid var(--border);
+  inset: auto;
+  position: fixed;
+  top: anchor(bottom);
+  left: anchor(left);
+  margin: 6px 0 0;
+  background: var(--panel);
+  color: var(--text);
+  border-radius: 8px 8px 16px 16px;
+  padding: 6px 0;
+  min-width: 180px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 1px 2px var(--shadow), 0 8px 24px -6px var(--shadow);
+}
+.menu:not(:popover-open) { display: none; }
+.menu-item {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  cursor: pointer;
+  width: 100%;
+}
+.menu-item:hover, .menu-item.is-hover { background: var(--hover); }
+.menu-item[aria-selected=true] { font-weight: 700; background: var(--hover); }
+.menu-item:focus-visible { outline-offset: -2px; }
+
+/* ---- toggle switch: M3 toggle switch with :has() (2026-11-10), fixture 03 ---- */
+.switch {
+  position: relative;
+  width: 52px;
+  height: 32px;
+  border-radius: 16px;
+  border: 2px solid var(--muted);
+  background: transparent;
+  cursor: pointer;
+  display: inline-block;
+  transition: background .2s ease, border-color .2s ease;
+}
+.switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.switch .thumb {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all .25s cubic-bezier(.34, 1.56, .64, 1);
+}
+.switch .thumb svg {
+  width: 14px;
+  height: 14px;
+  opacity: 0;
+  transform: scale(.5);
+  transition: opacity .15s ease, transform .2s ease;
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.switch:has(:checked) { background: var(--accent); border-color: var(--accent); }
+.switch:has(:checked) .thumb { top: 2px; left: 24px; width: 24px; height: 24px; background: var(--on-accent); }
+.switch:has(:checked) .thumb svg { opacity: 1; transform: scale(1); }
+.switch:active .thumb, .switch.is-pressed .thumb { top: 0; left: 2px; width: 28px; height: 28px; }
+.switch:has(:checked):active .thumb, .switch.is-pressed:has(:checked) .thumb { left: 20px; }
+.switch.is-disabled { opacity: .38; pointer-events: none; }
+
+/* ---- animated checkbox: SVG-dash checkbox (2026-11-25), fixture 04 ---- */
+.check { display: inline-flex; align-items: center; gap: 12px; cursor: pointer; user-select: none; }
+.check input { position: absolute; opacity: 0; pointer-events: none; }
+.check .box {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 2px solid var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background .2s, border-color .2s;
+}
+.check .box svg { width: 18px; height: 18px; }
+.check .box svg path {
+  stroke: var(--on-accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  stroke-dasharray: 24;
+  stroke-dashoffset: 24;
+  transition: stroke-dashoffset .3s .1s ease-in-out;
+}
+.check:has(:checked) .box { background: var(--accent); border-color: var(--accent); }
+.check:has(:checked) .box svg path { stroke-dashoffset: 0; }
+.check:hover .box, .check.is-hover .box { border-color: var(--accent); }
+.check.is-disabled { opacity: .38; pointer-events: none; }
+
+/* ---- floating-label input: Material input floating label (2026-11-17), fixture 05.
+   :placeholder-shown is unsupported, so Rust adds .has-text when the value is non-empty. ---- */
+.field {
+  position: relative;
+  background: var(--hover);
+  border-radius: 4px 4px 0 0;
+  box-shadow: inset 0 -1px 0 var(--muted);
+  width: 280px;
+  height: 56px;
+  display: flex;
+  align-items: flex-end;
+}
+.field input {
+  width: 100%;
+  height: 32px;
+  border: none;
+  background: transparent;
+  padding: 10px 16px 0;
+  font-size: 16px;
+  outline: none;
+  color: var(--text);
+}
+.field label {
+  position: absolute;
+  left: 16px;
+  top: 18px;
+  color: var(--muted);
+  font-size: 16px;
+  pointer-events: none;
+  transition: translate .2s, font-size .2s, color .2s;
+}
+.field:focus-within label, .field.has-text label, .field.is-focused label { translate: 0 -10px; font-size: 12px; }
+.field:focus-within label, .field.is-focused label { color: var(--accent); }
+.field::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--accent);
+  scale: 0 1;
+  transform-origin: center;
+  transition: scale .25s;
+}
+.field:focus-within::after, .field.is-focused::after { scale: 1; }
+.field.is-disabled { opacity: .38; pointer-events: none; }
+
+/* ---- compact token search field: compact search with token chips, fixture 20.
+   Clear shows via :has(.chip); for typed text without chips Rust adds .has-text. ---- */
+search.sb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 520px;
+  height: 36px;
+  padding: 0 6px 0 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  overflow: hidden;
+}
+search.sb:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-tint); }
+.sb svg { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.sb .chips { display: flex; flex: none; max-width: 60%; gap: 4px; overflow: hidden; white-space: nowrap; }
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 4px 0 8px;
+  border-radius: 11px;
+  background: var(--accent-tint);
+  color: var(--text);
+  font-size: 12px;
+  flex: none;
+}
+.chip.deny { background: var(--deny-tint); color: var(--deny); }
+.chip button { all: unset; display: grid; place-items: center; width: 16px; height: 16px; border-radius: 8px; cursor: pointer; font-size: 12px; }
+.chip button:hover { background: var(--hover); }
+.sb input { flex: 1; min-width: 40px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14px; color: inherit; }
+.sb .clear { all: unset; display: none; place-items: center; width: 24px; height: 24px; border-radius: 12px; cursor: pointer; }
+.sb .clear:hover { background: var(--hover); }
+.sb:has(.chip) .clear, .sb.has-text .clear { display: grid; }
+search.sb.collapsed { width: 36px; padding: 0 9px; transition: width .2s ease; }
+.sb.collapsed input { width: 0; min-width: 0; flex: 0; }
+search.sb.collapsed:focus-within { width: 260px; }
+.sb.collapsed:focus-within input { flex: 1; min-width: 40px; }
+.sb-menu { width: 520px; border-radius: 12px; }
+.sb-menu .menu-item b { color: var(--accent); font-weight: 600; min-width: 64px; }
+
+/* ---- filter chips, select-style button, active-filters bar: filters, fixture 21.
+   The selected state is aria-pressed, toggled by Rust. ---- */
+.filters { display: flex; gap: 8px; align-items: center; }
+button.fc {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  flex: none;
+  transition: background-color .15s;
+}
+button.fc:hover, button.fc.is-hover { background: var(--hover); }
+button.fc .ck { display: none; width: 16px; height: 16px; }
+button.fc[aria-pressed=true] { background: var(--accent-tint); border-color: var(--accent-tint); }
+button.fc[aria-pressed=true] .ck { display: block; }
+button.fc .n { font-size: 11px; padding: 1px 6px; border-radius: 9px; background: var(--hover); color: var(--muted); }
+button.fc:disabled, button.fc.is-disabled { opacity: .38; cursor: default; }
+button.sel {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  cursor: pointer;
+}
+.fade-row {
+  width: 420px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(90deg, #000 85%, transparent);
+  mask-image: linear-gradient(90deg, #000 85%, transparent);
+}
+.fade-row .filters { width: max-content; }
+.active-filters { display: flex; align-items: center; gap: 10px; height: 32px; padding: 0 12px; background: var(--accent-tint); border-radius: 8px; }
+.active-filters .grow { flex: 1; }
+.active-filters a { all: unset; cursor: pointer; color: var(--accent); font-weight: 600; }
+
+/* ---- pager + sidebar section tabs: pager, fixture 22. Numbered pages hide under
+   520px; the tab strip uses a static selected style (no gliding pill). ---- */
+.pager { display: flex; align-items: center; gap: 4px; }
+.pager button {
+  all: unset;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--text);
+  transition: background-color .15s;
+}
+.pager button:hover, .pager button.is-hover { background: var(--hover); }
+.pager button[aria-current=page] { background: var(--accent-tint); font-weight: 700; }
+.pager button:disabled, .pager button.is-disabled { opacity: .38; cursor: default; }
+.pager button:disabled:hover { background: none; }
+.pager svg { width: 16px; height: 16px; }
+.pager .gap { padding: 0 4px; color: var(--muted); }
+.pager .txt { margin: 0 8px; color: var(--muted); }
+.pager .grow { flex: 1; }
+.pager .pages { display: flex; gap: 4px; align-items: center; }
+.pager.narrow .pages { display: none; }
+@media (max-width: 520px) { .pager .pages { display: none; } }
+.tabs { display: flex; flex-direction: column; width: 200px; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--border); border-radius: 10px; }
+.tabs button { all: unset; box-sizing: border-box; height: 34px; padding: 0 12px; display: flex; align-items: center; border-radius: 8px; cursor: pointer; }
+.tabs button:hover { background: var(--hover); }
+.tabs button[aria-current=page] { background: var(--accent-tint); font-weight: 700; }
+.load-more { all: unset; display: block; padding: 8px 18px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); cursor: pointer; width: max-content; }
+
+/* ---- status dot: pulsing dot (2026-08-27), fixture 08b variant F. The ring is an
+   ::after scale + opacity, never a spread box-shadow (draws as a rounded square). ---- */
+.dot { --c: var(--allow); position: relative; display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--c); }
+.dot.deny { --c: var(--deny); }
+.dot.silent { --c: var(--silent); }
+.dot.idle { --c: var(--muted); }
+.dot::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--c); opacity: 0; }
+.dot.live::after { opacity: .7; animation: ring 1.4s ease-out infinite; }
+@keyframes ring { from { transform: scale(1); opacity: .7; } to { transform: scale(3); opacity: 0; } }
+
+/* ---- thinking bar: Gemini thinking bar (2026-11-04), fixture 09 ---- */
+.thinking {
+  width: 100%;
+  max-width: 400px;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--accent), var(--allow), var(--silent), var(--accent));
+  background-size: 300% 100%;
+  animation: flow 2s linear infinite;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 15%, #000 85%, transparent);
+}
+@keyframes flow { to { background-position: -300% 0; } }
+
+/* ---- skeleton rows: shimmer skeleton (2026-08-21), fixture 10 ---- */
+.skeleton-card { width: 320px; padding: 16px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: 12px; }
+.skeleton {
+  height: 12px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, var(--hover) 25%, var(--border) 50%, var(--hover) 75%);
+  background-size: 200% 100%;
+  animation: sweep 1.2s linear infinite;
+}
+.skeleton.avatar { width: 40px; height: 40px; border-radius: 50%; }
+.skeleton.title { width: 60%; height: 16px; }
+.skeleton.short { width: 80%; }
+@keyframes sweep { to { background-position: -200% 0; } }
+
+/* ---- stat counter tile: the @property counter (2026-08-06) is NOT supported
+   (fixture 11); the number is plain text written from Rust. ---- */
+.stat { width: 150px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); display: flex; flex-direction: column; gap: 2px; }
+.stat .value { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat .label { color: var(--muted); font-size: 12px; }
+.stat.allow .value { color: var(--allow); }
+.stat.deny .value { color: var(--deny); }
+.stat.allow { background: var(--allow-tint); }
+.stat.deny { background: var(--deny-tint); }
+.stat.silent { background: var(--silent-tint); }
+.stat.silent .value { color: var(--silent); }
+
+/* ---- FAB menu: FAB menu with @starting-style + allow-discrete (2026-10-27), fixture 07 ---- */
+.fab-menu { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.fab-menu .item-list { display: flex; flex-direction: column-reverse; align-items: center; gap: 12px; }
+.fab-menu .item {
+  all: unset;
+  display: none;
+  opacity: 0;
+  translate: 0 16px;
+  scale: .8;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 20px;
+  background: var(--accent-tint);
+  color: var(--text);
+  border-radius: 9999px;
+  box-shadow: 0 1px 2px var(--shadow), 0 8px 24px -6px var(--shadow);
+  font-weight: 600;
+  cursor: pointer;
+  transition: display .4s allow-discrete, opacity .4s, translate .4s cubic-bezier(.34, 1.56, .64, 1), scale .4s cubic-bezier(.34, 1.56, .64, 1);
+  transition-delay: calc(var(--i) * 60ms);
+}
+.fab-menu.open .item { display: flex; opacity: 1; translate: 0; scale: 1; }
+@starting-style { .fab-menu.open .item { opacity: 0; translate: 0 16px; scale: .8; } }
+.fab-btn {
+  all: unset;
+  width: 56px;
+  height: 56px;
+  border-radius: 28px;
+  background: var(--accent);
+  color: var(--on-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  cursor: pointer;
+  box-shadow: 0 1px 2px var(--shadow), 0 8px 24px -6px var(--shadow);
+  transition: rotate .3s cubic-bezier(.34, 1.56, .64, 1);
+}
+.fab-menu.open .fab-btn { rotate: 45deg; }
+
+/* ---- reduced motion. The @media block is documentation only (the document view
+   never reports the preference); Rust sets body.reduce-motion and the second
+   block mirrors the first. Every animated selector is listed in both. ---- */
+@media (prefers-reduced-motion: reduce) {
+  .dot.live::after, .thinking, .skeleton { animation: none; }
+  .dot.live::after { opacity: 0; }
+  *, *::before, *::after { transition-duration: .01ms !important; transition-delay: 0s !important; }
+}
+body.reduce-motion .dot.live::after, body.reduce-motion .thinking, body.reduce-motion .skeleton { animation: none; }
+body.reduce-motion .dot.live::after { opacity: 0; }
+body.reduce-motion *, body.reduce-motion *::before, body.reduce-motion *::after { transition-duration: .01ms !important; transition-delay: 0s !important; }

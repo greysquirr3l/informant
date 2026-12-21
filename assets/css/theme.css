@@ -1,0 +1,99 @@
+/*
+ * Informant theme tokens. Every colour is declared four times with the same
+ * values: the dark default on `body`, the light override under
+ * prefers-color-scheme, and the explicit `body.theme-dark` / `body.theme-light`
+ * classes that Rust sets (the document view's media features cannot be trusted
+ * in a real window, see docs/css-techniques.md). The native `Theme` struct is
+ * parsed from the two class blocks, and a test keeps all four in step.
+ */
+:root {
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --radius: 8px;
+  --radius-lg: 12px;
+}
+
+body {
+  --surface: #14161c;
+  --panel: #1d2029;
+  --border: #2d3140;
+  --text: #e6e8f0;
+  --muted: #9aa1b5;
+  --accent: #7c9cff;
+  --on-accent: #0b1a44;
+  --allow: #3fb97a;
+  --on-allow: #06210f;
+  --deny: #e5605f;
+  --silent: #e0a93b;
+  --hover: color-mix(in srgb, var(--text) 8%, var(--panel));
+  --accent-tint: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  --allow-tint: color-mix(in srgb, var(--allow) 18%, var(--panel));
+  --deny-tint: color-mix(in srgb, var(--deny) 18%, var(--panel));
+  --silent-tint: color-mix(in srgb, var(--silent) 18%, var(--panel));
+  --shadow: #000000a6;
+  --highlight: #ffffff2e;
+}
+
+@media (prefers-color-scheme: light) {
+  body {
+    --surface: #f4f5fa;
+    --panel: #ffffff;
+    --border: #d3d7e3;
+    --text: #1b1e2a;
+    --muted: #5d6479;
+    --accent: #3f5bd8;
+    --on-accent: #ffffff;
+    --allow: #1f8f55;
+    --on-allow: #ffffff;
+    --deny: #c93b3b;
+    --silent: #a8760f;
+    --hover: color-mix(in srgb, var(--text) 8%, var(--panel));
+    --accent-tint: color-mix(in srgb, var(--accent) 22%, var(--panel));
+    --allow-tint: color-mix(in srgb, var(--allow) 18%, var(--panel));
+    --deny-tint: color-mix(in srgb, var(--deny) 18%, var(--panel));
+    --silent-tint: color-mix(in srgb, var(--silent) 18%, var(--panel));
+    --shadow: #1b1e2a47;
+    --highlight: #ffffff8c;
+  }
+}
+
+body.theme-dark {
+  --surface: #14161c;
+  --panel: #1d2029;
+  --border: #2d3140;
+  --text: #e6e8f0;
+  --muted: #9aa1b5;
+  --accent: #7c9cff;
+  --on-accent: #0b1a44;
+  --allow: #3fb97a;
+  --on-allow: #06210f;
+  --deny: #e5605f;
+  --silent: #e0a93b;
+  --hover: color-mix(in srgb, var(--text) 8%, var(--panel));
+  --accent-tint: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  --allow-tint: color-mix(in srgb, var(--allow) 18%, var(--panel));
+  --deny-tint: color-mix(in srgb, var(--deny) 18%, var(--panel));
+  --silent-tint: color-mix(in srgb, var(--silent) 18%, var(--panel));
+  --shadow: #000000a6;
+  --highlight: #ffffff2e;
+}
+
+body.theme-light {
+  --surface: #f4f5fa;
+  --panel: #ffffff;
+  --border: #d3d7e3;
+  --text: #1b1e2a;
+  --muted: #5d6479;
+  --accent: #3f5bd8;
+  --on-accent: #ffffff;
+  --allow: #1f8f55;
+  --on-allow: #ffffff;
+  --deny: #c93b3b;
+  --silent: #a8760f;
+  --hover: color-mix(in srgb, var(--text) 8%, var(--panel));
+  --accent-tint: color-mix(in srgb, var(--accent) 22%, var(--panel));
+  --allow-tint: color-mix(in srgb, var(--allow) 18%, var(--panel));
+  --deny-tint: color-mix(in srgb, var(--deny) 18%, var(--panel));
+  --silent-tint: color-mix(in srgb, var(--silent) 18%, var(--panel));
+  --shadow: #1b1e2a47;
+  --highlight: #ffffff8c;
+}

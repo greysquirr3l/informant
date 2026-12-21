@@ -1,0 +1,13 @@
+//! Sparklemotion/GPUI windows: the shared theme, the embedded stylesheet set and
+//! the component gallery. The agent never loads this module (`gui` feature).
+
+pub mod assets;
+pub mod gallery;
+pub mod theme;
+
+mod tokens;
+
+#[cfg(test)]
+mod css_tests;
+#[cfg(test)]
+mod headless;
