@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Informant Monitor
+Comment=OpenSnitch connection monitor and rule manager
+Exec=informant monitor
+Icon=io.github.greysquirr3l.informant
+Terminal=false
+Categories=System;Security;Monitor;
+Keywords=opensnitch;firewall;network;security;
+StartupNotify=true
+StartupWMClass=io.github.greysquirr3l.informant.monitor

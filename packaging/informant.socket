@@ -1,0 +1,22 @@
+# systemd --user socket unit for the OpenSnitch UI endpoint.
+#
+# opensnitchd (root) dials /tmp/osui.sock and reconnects every second when no
+# UI is up. systemd owns the listener so those connects queue while the agent
+# restarts, and so no other local user can win the bind race in /tmp.
+#
+# The agent adopts the passed descriptor (fd 3, via from_activation()) and does
+# not bind this path itself. Run by hand it binds /tmp/osui.sock with mode 0600.
+# SocketMode=0600 matches that bind and stops other users from connecting; root
+# (the daemon) still ignores file modes, so see docs/runbook.md for the optional
+# private-directory hardening.
+
+[Unit]
+Description=Informant UI socket for opensnitchd
+
+[Socket]
+ListenStream=/tmp/osui.sock
+SocketMode=0600
+RemoveOnStop=yes
+
+[Install]
+WantedBy=graphical-session.target

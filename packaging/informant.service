@@ -1,0 +1,28 @@
+# systemd --user unit for the Informant agent.
+#
+# Socket activation contract: informant.socket holds /tmp/osui.sock and systemd
+# passes that listener to ExecStart as fd 3 (LISTEN_PID + LISTEN_FDS). The agent
+# adopts it with from_activation() and must not bind the path again. When run
+# by hand (`informant agent`) there is no activation descriptor and the agent
+# binds /tmp/osui.sock itself with mode 0600. Keep the unit names paired so the
+# descriptor contract stays intact.
+#
+# PartOf=graphical-session.target stops the agent when the graphical session
+# ends; Requires=informant.socket keeps the listener alive across Restart=.
+
+[Unit]
+Description=Informant agent (OpenSnitch UI server)
+Requires=informant.socket
+After=informant.socket
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.cargo/bin/informant agent
+Restart=on-failure
+RestartSec=1
+MemoryMax=64M
+
+[Install]
+WantedBy=graphical-session.target
+Also=informant.socket

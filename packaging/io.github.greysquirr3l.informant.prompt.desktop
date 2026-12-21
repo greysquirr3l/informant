@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Informant Prompt
+Comment=OpenSnitch connection alert details
+Exec=informant prompt %u
+Icon=io.github.greysquirr3l.informant
+Terminal=false
+Categories=System;Security;Monitor;
+StartupNotify=false
+StartupWMClass=io.github.greysquirr3l.informant.prompt
+NoDisplay=true

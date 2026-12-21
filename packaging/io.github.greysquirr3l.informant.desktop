@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Informant
+Comment=Replacement UI for the OpenSnitch application firewall
+Exec=informant monitor
+Icon=io.github.greysquirr3l.informant
+Terminal=false
+Categories=System;Security;Monitor;
+Keywords=opensnitch;firewall;network;security;
+StartupNotify=true
+StartupWMClass=io.github.greysquirr3l.informant.monitor
+NoDisplay=true
