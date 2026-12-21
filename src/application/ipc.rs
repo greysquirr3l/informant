@@ -146,6 +146,37 @@ pub enum Request {
         /// Profile name.
         name: String,
     },
+    /// List profiles, bindings, auto-switch state and the current network.
+    ListProfiles(NoArgs),
+    /// Create a profile or replace its enabled rule set.
+    SaveProfile {
+        /// Profile name.
+        name: String,
+        /// Rule names enabled under this profile.
+        rules: Vec<String>,
+    },
+    /// Delete a profile and its network bindings.
+    DeleteProfile {
+        /// Profile name.
+        name: String,
+    },
+    /// Map a `NetworkManager` connection id to a profile for auto-switch.
+    SetNetworkBinding {
+        /// `NetworkManager` connection id (for example a Wi-Fi SSID).
+        connection_id: String,
+        /// Profile to activate on that connection.
+        profile: String,
+    },
+    /// Remove the binding for a connection id.
+    RemoveNetworkBinding {
+        /// `NetworkManager` connection id.
+        connection_id: String,
+    },
+    /// Turn network auto-switch on or off (opt-in).
+    SetAutoSwitch {
+        /// Whether auto-switch is enabled.
+        enabled: bool,
+    },
     /// Fetch a blocklist subscription again.
     RefreshBlocklist {
         /// Subscription name.
@@ -229,6 +260,12 @@ impl Request {
         Self::ListRules(NoArgs {})
     }
 
+    /// `ListProfiles`.
+    #[must_use]
+    pub const fn list_profiles() -> Self {
+        Self::ListProfiles(NoArgs {})
+    }
+
     /// `PromptView`.
     #[must_use]
     pub const fn prompt_view(prompt_id: u64) -> Self {
@@ -244,6 +281,7 @@ impl Request {
             Self::Snapshot(_)
                 | Self::SubscribeEvents(_)
                 | Self::ListRules(_)
+                | Self::ListProfiles(_)
                 | Self::ListBlocklists(_)
                 | Self::PromptView { .. }
         )
@@ -264,6 +302,8 @@ pub enum Response {
     PromptView(PromptViewDto),
     /// Reply to [`Request::ListBlocklists`].
     Blocklists(BlocklistsDto),
+    /// Reply to [`Request::ListProfiles`].
+    Profiles(ProfilesDto),
     /// A live event, pushed after [`Request::SubscribeEvents`].
     Event(EventDto),
     /// The subscriber fell behind and was dropped: reconnect and re-read state.
@@ -489,6 +529,44 @@ pub struct BlocklistsDto {
     pub subscriptions: Vec<BlocklistDto>,
     /// Curated suggestions, never enabled automatically.
     pub suggestions: Vec<BlocklistSuggestionDto>,
+}
+
+/// One profile in [`ProfilesDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileDto {
+    /// Profile name.
+    pub name: String,
+    /// Rule names enabled under this profile.
+    pub rules: Vec<String>,
+    /// Whether this is the active profile.
+    pub active: bool,
+}
+
+/// One network binding in [`ProfilesDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkBindingDto {
+    /// `NetworkManager` connection id.
+    pub connection_id: String,
+    /// Profile activated on that connection.
+    pub profile: String,
+}
+
+/// Reply body of [`Request::ListProfiles`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfilesDto {
+    /// Profiles in stored order.
+    pub profiles: Vec<ProfileDto>,
+    /// Active profile, if any.
+    pub active: Option<String>,
+    /// Whether network auto-switch is opted in.
+    pub auto_switch: bool,
+    /// Network bindings in stored order.
+    pub bindings: Vec<NetworkBindingDto>,
+    /// `NetworkManager` connection id of the primary connection, if known.
+    pub current_network: Option<String>,
 }
 
 /// A live connection event.

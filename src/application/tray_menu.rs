@@ -16,6 +16,7 @@ use std::str::FromStr;
 use thiserror::Error;
 
 use crate::application::set_mode::ModeSetting;
+use crate::domain::profile::ProfileName;
 
 /// How many recently denied connections the menu lists, whatever the caller
 /// passes in.
@@ -70,6 +71,10 @@ pub struct TrayState {
     /// Denied connections, newest first. Only the first
     /// [`RECENTLY_DENIED_CAP`] are shown.
     pub recently_denied: Vec<DeniedItem>,
+    /// Profile names offered by the switcher, in stored order.
+    pub profiles: Vec<ProfileName>,
+    /// Active profile, if any.
+    pub active_profile: Option<ProfileName>,
 }
 
 impl TrayState {
@@ -81,10 +86,12 @@ impl TrayState {
 }
 
 /// What a menu entry does when picked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionId {
     /// Switch the prompting mode.
     SetMode(ModeSetting),
+    /// Activate a profile.
+    SwitchProfile(ProfileName),
     /// Pause filtering for this many minutes.
     Pause(u32),
     /// End a pause early.
@@ -110,6 +117,7 @@ impl fmt::Display for ActionId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::SetMode(mode) => write!(f, "mode:{}", mode.as_str()),
+            Self::SwitchProfile(name) => write!(f, "profile:{name}"),
             Self::Pause(minutes) => write!(f, "pause:{minutes}"),
             Self::Resume => f.write_str("resume"),
             Self::OpenMonitor => f.write_str("open-monitor"),
@@ -128,6 +136,10 @@ impl FromStr for ActionId {
         let unknown = || UnknownAction(s.to_owned());
         match s.split_once(':') {
             Some(("mode", mode)) => mode.parse().map(Self::SetMode).map_err(|_| unknown()),
+            Some(("profile", name)) => name
+                .parse::<ProfileName>()
+                .map(Self::SwitchProfile)
+                .map_err(|_| unknown()),
             Some(("pause", minutes)) => minutes.parse().map(Self::Pause).map_err(|_| unknown()),
             Some(("allow-once", id)) => {
                 id.parse().map(Self::AllowDeniedOnce).map_err(|_| unknown())
@@ -279,6 +291,8 @@ pub fn build_menu(state: &TrayState, now: i64) -> MenuModel {
 
     items.push(mode_radio(state.mode));
     items.push(Item::Separator);
+    items.push(profile_submenu(state, online));
+    items.push(Item::Separator);
     items.push(pause_item(state, now, online));
     items.push(Item::Separator);
 
@@ -324,6 +338,36 @@ fn mode_radio(current: ModeSetting) -> Item {
     })
     .collect();
     Item::Radio { options }
+}
+
+fn profile_submenu(state: &TrayState, online: bool) -> Item {
+    let title = state.active_profile.as_ref().map_or_else(
+        || "Profile: none".to_owned(),
+        |name| format!("Profile: {name}"),
+    );
+    let items = if state.profiles.is_empty() {
+        vec![Item::Label {
+            text: "No profiles yet".to_owned(),
+        }]
+    } else {
+        vec![Item::Radio {
+            options: state
+                .profiles
+                .iter()
+                .map(|name| RadioOption {
+                    id: ActionId::SwitchProfile(name.clone()),
+                    text: name.to_string(),
+                    selected: state.active_profile.as_ref() == Some(name),
+                    enabled: online,
+                })
+                .collect(),
+        }]
+    };
+    Item::Submenu {
+        text: title,
+        enabled: true,
+        items,
+    }
 }
 
 fn pause_item(state: &TrayState, now: i64, online: bool) -> Item {
@@ -419,9 +463,9 @@ mod tests {
         })
     }
 
-    fn action(model: &MenuModel, wanted: ActionId) -> Option<(&str, bool)> {
+    fn action<'a>(model: &'a MenuModel, wanted: &ActionId) -> Option<(&'a str, bool)> {
         model.items.iter().find_map(|i| match i {
-            Item::Action { id, text, enabled } if *id == wanted => Some((text.as_str(), *enabled)),
+            Item::Action { id, text, enabled } if id == wanted => Some((text.as_str(), *enabled)),
             _ => None,
         })
     }
@@ -453,7 +497,7 @@ mod tests {
     #[test]
     fn pause_item_offers_five_minutes() -> R {
         let model = build_menu(&TrayState::default(), NOW);
-        let (text, enabled) = action(&model, ActionId::Pause(5)).ok_or("no pause item")?;
+        let (text, enabled) = action(&model, &ActionId::Pause(5)).ok_or("no pause item")?;
         assert_eq!(text, "Pause filtering for 5 minutes");
         assert!(enabled);
         Ok(())
@@ -466,9 +510,9 @@ mod tests {
             ..TrayState::default()
         };
         let model = build_menu(&state, NOW);
-        let (text, _) = action(&model, ActionId::Resume).ok_or("no resume item")?;
+        let (text, _) = action(&model, &ActionId::Resume).ok_or("no resume item")?;
         assert_eq!(text, "Resume filtering (2 min left)");
-        assert!(action(&model, ActionId::Pause(5)).is_none());
+        assert!(action(&model, &ActionId::Pause(5)).is_none());
         Ok(())
     }
 
@@ -493,7 +537,7 @@ mod tests {
         assert!(
             matches!(model.items.first(), Some(Item::Label { text }) if text == "Daemon offline")
         );
-        let (_, enabled) = action(&model, ActionId::Pause(5)).ok_or("no pause")?;
+        let (_, enabled) = action(&model, &ActionId::Pause(5)).ok_or("no pause")?;
         assert!(!enabled);
         assert!(radio(&model).ok_or("no radio")?.iter().all(|o| o.enabled));
         let inner = denied_menu(&model).ok_or("no denied menu")?;
@@ -502,7 +546,7 @@ mod tests {
             Some(Item::Submenu { enabled: false, items, .. })
                 if items.iter().all(|i| matches!(i, Item::Action { enabled: false, .. }))
         ));
-        let (_, monitor_enabled) = action(&model, ActionId::OpenMonitor).ok_or("no monitor")?;
+        let (_, monitor_enabled) = action(&model, &ActionId::OpenMonitor).ok_or("no monitor")?;
         assert!(monitor_enabled);
         Ok(())
     }
@@ -554,7 +598,7 @@ mod tests {
     #[test]
     fn pending_item_only_when_pending() -> R {
         let none = build_menu(&TrayState::default(), NOW);
-        assert!(action(&none, ActionId::OpenPrompt).is_none());
+        assert!(action(&none, &ActionId::OpenPrompt).is_none());
         for (pending, text) in [
             (1, "1 pending prompt\u{2026}"),
             (3, "3 pending prompts\u{2026}"),
@@ -566,7 +610,7 @@ mod tests {
                 },
                 NOW,
             );
-            let (got, enabled) = action(&model, ActionId::OpenPrompt).ok_or("no pending item")?;
+            let (got, enabled) = action(&model, &ActionId::OpenPrompt).ok_or("no pending item")?;
             assert_eq!(got, text);
             assert!(enabled);
         }
@@ -585,6 +629,76 @@ mod tests {
                 Item::Action { id: ActionId::OpenMonitor, .. },
             ] if text == "Quit Informant"
         ));
+    }
+
+    fn profile_menu(model: &MenuModel) -> Option<&[Item]> {
+        model.items.iter().find_map(|item| match item {
+            Item::Submenu { text, items, .. } if text.starts_with("Profile:") => {
+                Some(items.as_slice())
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn profile_submenu_offers_stored_profiles_with_the_active_one_selected() -> R {
+        let state = TrayState {
+            profiles: vec!["Home".parse()?, "Work".parse()?],
+            active_profile: Some("Home".parse()?),
+            ..TrayState::default()
+        };
+        let model = build_menu(&state, NOW);
+        let submenu = profile_menu(&model).ok_or("no profile submenu")?;
+        let Some(Item::Radio { options }) = submenu.first() else {
+            return Err("profile submenu should hold a radio".into());
+        };
+        assert_eq!(options.len(), 2);
+        let home: ProfileName = "Home".parse()?;
+        let home_id = ActionId::SwitchProfile(home);
+        assert!(
+            options
+                .first()
+                .is_some_and(|o| o.selected && o.text == "Home" && o.id == home_id)
+        );
+        assert!(
+            options
+                .get(1)
+                .is_some_and(|o| !o.selected && o.text == "Work")
+        );
+        assert!(
+            model
+                .items
+                .iter()
+                .any(|item| matches!(item, Item::Submenu { text, .. } if text == "Profile: Home"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn empty_profile_submenu_says_there_are_none_and_offline_disables_options() -> R {
+        let empty = build_menu(&TrayState::default(), NOW);
+        let submenu = profile_menu(&empty).ok_or("no profile submenu")?;
+        assert_eq!(
+            submenu,
+            [Item::Label {
+                text: "No profiles yet".to_owned()
+            }]
+        );
+        let offline = build_menu(
+            &TrayState {
+                daemon: DaemonState::Offline,
+                profiles: vec!["Home".parse()?],
+                active_profile: None,
+                ..TrayState::default()
+            },
+            NOW,
+        );
+        let submenu = profile_menu(&offline).ok_or("no profile submenu")?;
+        assert!(matches!(
+            submenu.first(),
+            Some(Item::Radio { options }) if options.iter().all(|o| !o.enabled && !o.selected)
+        ));
+        Ok(())
     }
 
     #[test]
@@ -703,6 +817,7 @@ mod tests {
             ActionId::SetMode(ModeSetting::SilentAllow),
             ActionId::SetMode(ModeSetting::SilentDeny),
             ActionId::SetMode(ModeSetting::DenyAll),
+            ActionId::SwitchProfile("Home".parse()?),
             ActionId::Pause(5),
             ActionId::Resume,
             ActionId::OpenMonitor,
@@ -719,9 +834,15 @@ mod tests {
             ActionId::SetMode(ModeSetting::DenyAll).to_string(),
             "mode:deny-all"
         );
+        assert_eq!(
+            ActionId::SwitchProfile("Home".parse()?).to_string(),
+            "profile:Home"
+        );
         for bad in [
             "",
             "mode:nope",
+            "profile:",
+            "profile:   ",
             "pause:x",
             "allow-once:-1",
             "bogus:1",

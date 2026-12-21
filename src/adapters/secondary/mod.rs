@@ -7,6 +7,8 @@ pub mod blocklist_store;
 pub mod config_file;
 pub mod daemon_link;
 pub mod geoip;
+pub mod network_manager;
 pub mod notifier;
+pub mod profiles_store;
 pub mod sqlite;
 pub mod window_launcher;

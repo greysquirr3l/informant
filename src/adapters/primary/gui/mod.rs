@@ -6,6 +6,8 @@ pub mod blocklists;
 pub mod blocklists_html;
 pub mod gallery;
 pub mod monitor;
+pub mod profiles;
+pub mod profiles_html;
 pub mod prompt;
 pub mod rules;
 pub mod rules_html;

@@ -168,7 +168,11 @@ pub(super) fn body(view: &ShellRender<'_>) -> String {
                 "<section class=\"mon-rules\" id=\"tab-rules\">                 <gpui-view name=\"rules\"></gpui-view></section>",
             );
         }
-        Tab::Profiles => placeholder(&mut out, "Profiles", "Profiles arrive in T23."),
+        Tab::Profiles => {
+            out.push_str(
+                "<section class=\"mon-profiles\" id=\"tab-profiles\">                 <gpui-view name=\"profiles\"></gpui-view></section>",
+            );
+        }
         Tab::Blocklists => {
             out.push_str(
                 "<section class=\"mon-bl\" id=\"tab-blocklists\">                 <gpui-view name=\"blocklists\"></gpui-view></section>",
@@ -425,13 +429,6 @@ fn skeleton(out: &mut String) {
         out.push_str("<div class=\"skeleton\"></div>");
     }
     out.push_str("</div>");
-}
-
-fn placeholder(out: &mut String, title: &str, message: &str) {
-    let _ = write!(
-        out,
-        "<section class=\"mon-placeholder\"><h2>{title}</h2><p>{message}</p></section>"
-    );
 }
 
 fn inspector(out: &mut String, view: &ShellRender<'_>) {
@@ -888,7 +885,7 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_name_their_tasks() {
+    fn non_connection_tabs_mount_their_views() {
         let vm = ConnectionsVm::default();
         let country = initial_country();
         let profiles = ShellRender {
@@ -907,8 +904,12 @@ mod tests {
             activity: chart::loading_render(),
         };
         let html = body(&profiles);
-        assert!(html.contains("mon-placeholder"), "{html}");
-        assert!(html.contains("T23"), "{html}");
+        assert!(html.contains("mon-profiles"), "{html}");
+        assert!(
+            html.contains("<gpui-view name=\"profiles\"></gpui-view>"),
+            "{html}"
+        );
+        assert!(!html.contains("mon-placeholder"), "{html}");
         let view = ShellRender {
             tab: Tab::Blocklists,
             daemon: DaemonState::Connected,

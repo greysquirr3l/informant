@@ -19,6 +19,7 @@ use sparklemotion::adapters::primary::document::{DocumentEvent, DomEventKind, Ht
 use sparklemotion::domain::ids::NodeId;
 
 use super::super::blocklists::BlocklistsView;
+use super::super::profiles::ProfilesView;
 use super::super::rules::{RulesEvent, RulesView};
 use super::super::theme::{Theme, ThemeMode};
 use super::chart;
@@ -73,6 +74,7 @@ pub(super) struct ShellState {
     model: Entity<ConnectionsModel>,
     list: Entity<ConnectionsList>,
     blocklists: Option<Entity<BlocklistsView>>,
+    profiles: Option<Entity<ProfilesView>>,
     rules: Option<Entity<RulesView>>,
     socket: PathBuf,
     mode: ThemeMode,
@@ -137,6 +139,7 @@ impl ShellState {
             model,
             list,
             blocklists: None,
+            profiles: None,
             rules: None,
             socket,
             mode,
@@ -189,6 +192,7 @@ impl ShellState {
             model,
             list,
             blocklists: None,
+            profiles: None,
             rules: None,
             socket: PathBuf::from("/nonexistent/informant-t20.sock"),
             mode,
@@ -701,6 +705,9 @@ impl ShellState {
         if tab == Tab::Blocklists {
             self.ensure_blocklists(cx);
         }
+        if tab == Tab::Profiles {
+            self.ensure_profiles(cx);
+        }
         if tab == Tab::Rules {
             self.ensure_rules(cx);
         }
@@ -726,6 +733,27 @@ impl ShellState {
             self.note = Some(format!("could not mount the blocklists view: {error}"));
         }
         self.blocklists = Some(view);
+    }
+
+    fn ensure_profiles(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self.profiles.clone() {
+            view.update(cx, ProfilesView::reload);
+            return;
+        }
+        let socket = self.socket.clone();
+        let (mode, reduce_motion) = (self.mode, self.reduce_motion);
+        let view = cx.new(|cx| {
+            let mut view = ProfilesView::new(socket, cx);
+            view.set_mode(mode, cx);
+            view.set_reduce_motion(reduce_motion, cx);
+            view
+        });
+        let page = self.page.clone();
+        let slot_view = view.clone();
+        if let Err(error) = page.update(cx, |page, cx| page.mount("profiles", slot_view, cx)) {
+            self.note = Some(format!("could not mount the profiles view: {error}"));
+        }
+        self.profiles = Some(view);
     }
 
     fn ensure_rules(&mut self, cx: &mut Context<'_, Self>) {

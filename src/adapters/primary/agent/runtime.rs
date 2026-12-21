@@ -29,6 +29,7 @@ use crate::adapters::secondary::blocklist_store::BlocklistStore;
 use crate::adapters::secondary::config_file::{ConfigFile, ConfigWarning};
 use crate::adapters::secondary::daemon_link::{DaemonLinkAdapter, LinkLimits};
 use crate::adapters::secondary::notifier::DbusNotifier;
+use crate::adapters::secondary::profiles_store::ProfilesStore;
 use crate::adapters::secondary::sqlite::{Mode as SqliteMode, SqliteStore};
 use crate::adapters::secondary::window_launcher::ChildWindowLauncher;
 use crate::application::ask_rule::{AskLimits, AskRule};
@@ -37,12 +38,14 @@ use crate::application::ingest_stats::{IngestStats, StatsSnapshot};
 use crate::application::ipc_commands::Dispatcher;
 use crate::application::mode_gateway::ModeGateway;
 use crate::application::pause_filtering::{ModeController, PauseFiltering, Startup};
+use crate::application::profiles::ProfileService;
 use crate::application::prompt_flow::{FlowConfig, LaunchError, PromptFlow};
 use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::RecordAlert;
 use crate::application::set_mode::{ModeCell, SetMode};
 use crate::application::sync_config::SyncConfig;
 use crate::domain::prompt::{Decision, PromptLimits};
+use crate::domain::rule::Rule;
 use crate::domain::value::Verdict;
 
 use super::clock::SystemClock;
@@ -52,6 +55,7 @@ use super::core::{
     ModeControllerOf, SharedLauncher, SharedNotifier, SilentEvents,
 };
 use super::history::{EventIngress, HistoryWriter};
+use super::profiles::{AgentRuleLink, NetworkAutoSwitch, spawn_network_auto_switch};
 use super::state::{RecentDenied, lock};
 use super::tasks::{OwnedTask, spawn_periodic};
 
@@ -90,6 +94,7 @@ struct RunningHandles {
     scheduler: BlocklistScheduler,
     #[cfg(feature = "tray")]
     tray: OwnedTask,
+    profiles_network: Option<NetworkAutoSwitch>,
     actions: Option<ActionListener>,
     history: HistoryWriter,
 }
@@ -105,6 +110,9 @@ impl RunningHandles {
         self.scheduler.shutdown(grace).await;
         #[cfg(feature = "tray")]
         self.tray.shutdown(grace).await;
+        if let Some(network) = self.profiles_network {
+            network.shutdown(grace).await;
+        }
         if let Some(actions) = self.actions {
             actions.shutdown();
         }
@@ -199,6 +207,11 @@ where
     let recent = RecentDenied::new();
     let (refresh_tx, refresh_rx) = mpsc::channel::<()>(8);
     let quit = Arc::new(Notify::new());
+    let ProfileWiring {
+        profiles,
+        rules,
+        rules_lock,
+    } = open_profiles(&config, &link)?;
     let core = AgentCore {
         inner: Arc::new(CoreInner {
             link: link.clone(),
@@ -209,8 +222,9 @@ where
             ingress: Arc::clone(&ingress),
             subscribers: Arc::clone(&subscribers),
             stats: Mutex::new(StatsSnapshot::default()),
-            rules: Mutex::new(Vec::new()),
-            rules_lock: AsyncMutex::new(()),
+            rules,
+            rules_lock,
+            profiles,
             recent: Arc::clone(&recent),
             alerts: Mutex::new(VecDeque::new()),
             blocklists: Arc::clone(&blocklists),
@@ -234,6 +248,12 @@ where
         link.clone(),
     );
     let (daemon_listener, ipc_listener, bound_daemon) = bind_listeners(&config, prebound)?;
+    let bus_connection = match &wiring {
+        ActionWiring::Bus(connection) => Some(connection.clone()),
+        ActionWiring::Unavailable(_) => None,
+        #[cfg(test)]
+        ActionWiring::Stream(_) => None,
+    };
     let actions = start_actions(wiring, &flow).await;
     let server = grpc::serve(daemon_listener, service, link.clone());
     let ipc_handle = ipc::serve(
@@ -250,6 +270,7 @@ where
     let tray = super::tray::spawn_tray_task(core.clone(), refresh_rx);
     #[cfg(not(feature = "tray"))]
     drop(refresh_rx);
+    let profiles_network = spawn_network_auto_switch(core.clone(), bus_connection).await;
     wait_for_stop(shutdown, &quit).await;
     let handles = RunningHandles {
         ipc: ipc_handle,
@@ -259,6 +280,7 @@ where
         scheduler,
         #[cfg(feature = "tray")]
         tray,
+        profiles_network,
         actions,
         history,
     };
@@ -268,6 +290,35 @@ where
     let alerts = lock(&core.inner.alerts).len();
     debug!(alerts, "informant agent stopped");
     Ok(())
+}
+
+type ProfilesOf = ProfileService<ProfilesStore, AgentRuleLink>;
+
+struct ProfileWiring {
+    profiles: Arc<ProfilesOf>,
+    rules: Arc<Mutex<Vec<Rule>>>,
+    rules_lock: Arc<AsyncMutex<()>>,
+}
+
+fn open_profiles(
+    config: &AgentConfig,
+    link: &DaemonLinkAdapter,
+) -> Result<ProfileWiring, AgentError> {
+    let store =
+        ProfilesStore::new(&config.profiles_path).map_err(|error| AgentError::Profiles {
+            path: config.profiles_path.clone(),
+            reason: error.to_string(),
+        })?;
+    let rules = Arc::new(Mutex::new(Vec::new()));
+    let rules_lock = Arc::new(AsyncMutex::new(()));
+    let profile_link =
+        AgentRuleLink::new(link.clone(), Arc::clone(&rules), Arc::clone(&rules_lock));
+    let profiles = Arc::new(ProfileService::new(store, profile_link));
+    Ok(ProfileWiring {
+        profiles,
+        rules,
+        rules_lock,
+    })
 }
 
 fn open_settings(config: &AgentConfig) -> Result<ConfigFile, AgentError> {

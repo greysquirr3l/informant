@@ -1,0 +1,157 @@
+/*
+ * Profiles page, its editor dialog and the monitor's Profiles slot. Plain
+ * flex layout with theme tokens only; the SSH profile switch reuses the
+ * verified .check box and .switch button states from components.css.
+ * No new keyframes; motion stays with the shared colour transitions and the
+ * universal body.reduce-motion rule.
+ */
+
+/* ---- monitor shell slot ---- */
+.mon-profiles {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.mon-profiles gpui-view { display: block; width: 100%; height: 100%; }
+
+/* ---- page frame ---- */
+.profiles-page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+.profiles-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.profiles-head h1 { margin: 0; font-size: 20px; }
+.profiles-summary { color: var(--muted); font-size: 13px; }
+.profiles-spacer { flex: 1; }
+.profiles-status { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.profiles-head .btn { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
+.profiles-network { margin: 0; color: var(--muted); font-size: 12px; }
+
+.profiles-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding-inline-end: 8px;
+}
+.profiles-section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.profiles-section h2 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.profiles-note { margin: 0; color: var(--muted); font-size: 12px; }
+.profiles-empty { margin: 0; color: var(--muted); font-size: 13px; }
+
+/* ---- auto-switch ---- */
+.profiles-auto-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  min-width: 0;
+}
+.profiles-auto-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.profiles-auto-main h2 { margin: 0; font-size: 14px; letter-spacing: 0; text-transform: none; color: var(--text); }
+.profiles-page .switch.is-on { background: var(--accent); border-color: var(--accent); }
+.profiles-page .switch.is-on .thumb { top: 2px; left: 24px; width: 24px; height: 24px; background: var(--on-accent); }
+.profiles-page .switch.is-on .thumb svg { opacity: 1; transform: scale(1); }
+
+/* ---- profile rows ---- */
+.profiles-list { display: flex; flex-direction: column; gap: 10px; }
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  min-width: 0;
+}
+.profile-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.profile-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.profile-name { font-weight: 600; font-size: 14px; }
+.profile-badge { padding: 1px 8px; border-radius: 9999px; background: var(--hover); color: var(--muted); font-size: 11px; }
+.profile-badge.on { background: var(--allow-tint); color: var(--allow); }
+.profile-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; color: var(--muted); font-size: 12px; }
+.profile-meta .chip { height: 20px; padding: 0 8px; font-size: 11px; background: var(--hover); color: var(--muted); }
+.profile-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.profile-actions .btn { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
+
+/* ---- network bindings ---- */
+.profiles-bindings-list { display: flex; flex-direction: column; gap: 8px; }
+.profiles-binding-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+}
+.profiles-binding-label { flex: 1; min-width: 0; font-size: 13px; overflow: hidden; white-space: nowrap; }
+.profiles-binding-row .btn { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+.profiles-bind { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 2px; }
+.profiles-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex: 1; }
+.profiles-field label { font-size: 11px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.profiles-field input,
+.profiles-bind select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+.profiles-select { display: flex; flex-direction: column; gap: 4px; min-width: 160px; }
+.profiles-select label { font-size: 11px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.profiles-bind .btn { height: 36px; padding: 0 14px; font-size: 13px; border-radius: 9px; }
+
+/* ---- editor dialog in the top layer ---- */
+.profile-dialog {
+  width: 560px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 40px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px var(--shadow), 0 8px 24px -6px var(--shadow);
+  overflow: auto;
+}
+.profile-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.profile-form { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px 18px; min-width: 0; }
+.profile-dialog-head { display: flex; align-items: center; gap: 10px; }
+.profile-dialog-head h2 { margin: 0; font-size: 17px; flex: 1; }
+.profile-dialog-head .btn { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+.profile-error { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--deny-tint); color: var(--deny); font-size: 12px; }
+.profiles-rules-pick { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.profiles-rules-pick h3 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.profiles-rule-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow: auto;
+  padding: 8px 4px 8px 0;
+}
+.profile-rule { font-size: 12px; gap: 10px; }
+.profile-rule .box { width: 20px; height: 20px; border-radius: 5px; }
+.profile-rule .box svg { width: 14px; height: 14px; }
+.profile-rule-name { min-width: 0; overflow: hidden; white-space: nowrap; }
+.profile-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.profile-dialog-foot .btn { height: 34px; padding: 0 14px; font-size: 13px; border-radius: 9px; }

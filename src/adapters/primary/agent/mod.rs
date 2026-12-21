@@ -20,6 +20,7 @@ mod config;
 mod core;
 mod history;
 mod ports;
+mod profiles;
 mod runtime;
 mod state;
 mod tasks;

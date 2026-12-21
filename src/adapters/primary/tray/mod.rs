@@ -168,23 +168,23 @@ fn convert(item: &Item, sink: &ActionSink) -> MenuItem<Tray> {
         }
         .into(),
         Item::Action { id, text, enabled } => {
-            let (sink, id) = (sink.clone(), *id);
+            let (sink, id) = (sink.clone(), id.clone());
             StandardItem {
                 label: escape_label(text),
                 enabled: *enabled,
-                activate: Box::new(move |_| sink.send(id)),
+                activate: Box::new(move |_| sink.send(id.clone())),
                 ..StandardItem::default()
             }
             .into()
         }
         Item::Radio { options } => {
-            let ids: Vec<ActionId> = options.iter().map(|o| o.id).collect();
+            let ids: Vec<ActionId> = options.iter().map(|o| o.id.clone()).collect();
             let sink = sink.clone();
             RadioGroup {
                 selected: options.iter().position(|o| o.selected).unwrap_or(0),
                 select: Box::new(move |_, index| {
                     if let Some(id) = ids.get(index) {
-                        sink.send(*id);
+                        sink.send(id.clone());
                     }
                 }),
                 options: options

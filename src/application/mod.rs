@@ -19,6 +19,9 @@ pub mod ipc_commands;
 pub mod ipc_parse;
 pub mod mode_gateway;
 pub mod pause_filtering;
+#[cfg(feature = "gui")]
+pub mod profile_view;
+pub mod profiles;
 pub mod prompt_flow;
 pub mod prompt_notify;
 pub mod prompt_wire;

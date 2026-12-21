@@ -28,6 +28,7 @@ where
 {
     let stats = lock(&core.inner.stats).clone();
     let paused_until = core.inner.mode.pause_handler().pending().ok().flatten();
+    let profile_summary = core.inner.profiles.summary();
     TrayState {
         mode: core.inner.cell.get(),
         paused_until,
@@ -43,6 +44,8 @@ where
             denied: stats.dropped,
         },
         recently_denied: core.inner.recent.snapshot(),
+        profiles: profile_summary.names,
+        active_profile: profile_summary.active,
     }
 }
 

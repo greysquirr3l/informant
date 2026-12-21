@@ -3,10 +3,12 @@
 //! This is the one place IPC strings become domain value objects; handlers
 //! behind the dispatcher never see a raw `String` from a window.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{OperatorDto, Request, RuleDto, mode, scope};
+use crate::application::profiles::parse_connection_id;
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
 use crate::domain::prompt::{Decision, Mode, PromptId};
@@ -47,6 +49,28 @@ pub enum Command {
     DeleteRule(RuleName),
     /// Activate a profile.
     SwitchProfile(ProfileName),
+    /// List profiles, bindings and auto-switch state.
+    ListProfiles,
+    /// Create a profile or replace its rule set.
+    SaveProfile {
+        /// Profile name.
+        name: ProfileName,
+        /// Rules enabled under it.
+        rules: BTreeSet<RuleName>,
+    },
+    /// Delete a profile.
+    DeleteProfile(ProfileName),
+    /// Map a network connection id to a profile.
+    SetNetworkBinding {
+        /// `NetworkManager` connection id.
+        connection_id: String,
+        /// Profile to activate on that connection.
+        profile: ProfileName,
+    },
+    /// Remove a network binding.
+    RemoveNetworkBinding(String),
+    /// Toggle network auto-switch.
+    SetAutoSwitch(bool),
     /// Re-fetch a blocklist subscription.
     RefreshBlocklist(SubscriptionName),
     /// List blocklist subscriptions and bundled suggestions.
@@ -97,6 +121,11 @@ fn parse_subscription_name(text: &str) -> Result<SubscriptionName, DomainError> 
         return Err(invalid("subscription", "empty name"));
     }
     Ok(SubscriptionName::new(text))
+}
+
+fn parse_profile_name(text: &str) -> Result<ProfileName, DomainError> {
+    text.parse()
+        .map_err(|_| invalid("profile", "not a valid profile name"))
 }
 
 fn parse_operator(dto: &OperatorDto, depth: usize) -> Result<Operator, DomainError> {
@@ -204,10 +233,32 @@ impl TryFrom<Request> for Command {
             },
             Request::SaveRule { rule } => Self::SaveRule(Box::new(Rule::try_from(&rule)?)),
             Request::DeleteRule { name } => Self::DeleteRule(name.parse()?),
-            Request::SwitchProfile { name } => Self::SwitchProfile(
-                name.parse()
-                    .map_err(|_| invalid("profile", "not a valid profile name"))?,
+            Request::SwitchProfile { name } => Self::SwitchProfile(parse_profile_name(&name)?),
+            Request::ListProfiles(_) => Self::ListProfiles,
+            Request::SaveProfile { name, rules } => Self::SaveProfile {
+                name: parse_profile_name(&name)?,
+                rules: rules
+                    .iter()
+                    .map(|rule| {
+                        rule.parse()
+                            .map_err(|_| invalid("profile rule", "not a valid rule name"))
+                    })
+                    .collect::<Result<BTreeSet<_>, _>>()?,
+            },
+            Request::DeleteProfile { name } => Self::DeleteProfile(parse_profile_name(&name)?),
+            Request::SetNetworkBinding {
+                connection_id,
+                profile,
+            } => Self::SetNetworkBinding {
+                connection_id: parse_connection_id(&connection_id)
+                    .map_err(|reason| invalid("connection", reason))?,
+                profile: parse_profile_name(&profile)?,
+            },
+            Request::RemoveNetworkBinding { connection_id } => Self::RemoveNetworkBinding(
+                parse_connection_id(&connection_id)
+                    .map_err(|reason| invalid("connection", reason))?,
             ),
+            Request::SetAutoSwitch { enabled } => Self::SetAutoSwitch(enabled),
             Request::RefreshBlocklist { name } => {
                 Self::RefreshBlocklist(parse_subscription_name(&name)?)
             }

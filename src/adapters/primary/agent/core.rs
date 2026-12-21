@@ -13,10 +13,12 @@ use crate::adapters::secondary::blocklist_rules::BlocklistRuleLink;
 use crate::adapters::secondary::blocklist_store::BlocklistStore;
 use crate::adapters::secondary::config_file::ConfigFile;
 use crate::adapters::secondary::daemon_link::DaemonLinkAdapter;
+use crate::adapters::secondary::profiles_store::ProfilesStore;
 use crate::application::blocklist_commands::BlocklistController;
 use crate::application::ingest_stats::StatsSnapshot;
 use crate::application::mode_gateway::SilentRecorder;
 use crate::application::pause_filtering::ModeController;
+use crate::application::profiles::ProfileService;
 use crate::application::prompt_flow::{LaunchError, NanoClock, PromptFlow, WindowLauncher};
 use crate::application::prompt_notify::{NotificationId, NotificationSpec, Notifier, NotifyError};
 use crate::application::record_alert::AlertRecord;
@@ -30,6 +32,7 @@ use crate::domain::value::Verdict;
 
 use super::clock::SystemClock;
 use super::history::EventIngress;
+use super::profiles::AgentRuleLink;
 use super::state::{RecentDenied, event_dto};
 
 /// `ModeController` over the concrete agent adapters.
@@ -41,6 +44,8 @@ pub(crate) type BlocklistControllerOf = BlocklistController<
     BlocklistRuleLink<DaemonLinkAdapter>,
     SystemClock,
 >;
+/// `ProfileService` over the concrete agent adapters.
+pub(crate) type ProfileServiceOf = ProfileService<ProfilesStore, AgentRuleLink>;
 
 /// Sends a desktop notification and, on a `Details…` click, opens a window.
 pub(crate) trait AgentLauncher: WindowLauncher + Send + Sync {
@@ -174,9 +179,11 @@ where
     /// Latest Ping counters and rule count.
     pub(crate) stats: Mutex<StatsSnapshot>,
     /// The daemon's rules as of the last Subscribe or accepted edit.
-    pub(crate) rules: Mutex<Vec<Rule>>,
+    pub(crate) rules: Arc<Mutex<Vec<Rule>>>,
     /// Serialises rule edits so the cached list matches the daemon's replies.
-    pub(crate) rules_lock: AsyncMutex<()>,
+    pub(crate) rules_lock: Arc<AsyncMutex<()>>,
+    /// Profile storage, switching and network bindings.
+    pub(crate) profiles: Arc<ProfileServiceOf>,
     /// Recently denied connections.
     pub(crate) recent: Arc<RecentDenied>,
     /// Recent daemon alerts, oldest first, capped.

@@ -1,6 +1,7 @@
 //! Production implementations of every narrow application port the agent's
 //! gRPC server, IPC server and tray call.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::NonZeroU32;
 
@@ -10,10 +11,13 @@ use crate::application::ask_rule::Clock;
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::daemon_link::{ConfigAction, DaemonLink, LinkError};
 use crate::application::ingest_stats::{StatsSink, StatsSnapshot};
-use crate::application::ipc::{BlocklistsDto, CountsDto, PendingDto, RuleDto, SnapshotDto};
+use crate::application::ipc::{
+    BlocklistsDto, CountsDto, PendingDto, ProfilesDto, RuleDto, SnapshotDto,
+};
 use crate::application::ipc_commands::{
     BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, ModeCommands, ProfileCommands,
-    PromptCommands, PromptViewSource, RuleCommands, RuleListSource, SnapshotSource,
+    ProfileEditor, ProfileListSource, ProfileNetworkAdmin, PromptCommands, PromptViewSource,
+    RuleCommands, RuleListSource, SnapshotSource,
 };
 use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::{AlertLevel, AlertRecord, AlertSink};
@@ -71,7 +75,7 @@ where
     N: Notifier + Send + Sync + 'static,
     W: AgentLauncher + Send + Sync + 'static,
 {
-    fn refresh_tray(&self) {
+    pub(crate) fn refresh_tray(&self) {
         let _ = self.inner.tray_refresh.try_send(());
     }
 
@@ -205,13 +209,101 @@ where
     N: Notifier + Send + Sync + 'static,
     W: AgentLauncher + Send + Sync + 'static,
 {
-    fn switch(&self, name: ProfileName) -> impl Future<Output = Result<(), CommandError>> + Send {
-        // Profile storage and switching belong to T23; the port answers
-        // honestly until that lands instead of pretending to switch.
-        std::future::ready(Err(CommandError::Failed(format!(
-            "profiles are not available yet (asked for {})",
-            name.as_str()
-        ))))
+    async fn switch(&self, name: ProfileName) -> Result<(), CommandError> {
+        let result = self
+            .inner
+            .profiles
+            .switch(&name)
+            .await
+            .map_err(CommandError::from);
+        self.refresh_tray();
+        result
+    }
+}
+
+impl<N, W> ProfileListSource for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn profiles(&self) -> Result<ProfilesDto, CommandError> {
+        self.inner
+            .profiles
+            .profiles()
+            .await
+            .map_err(CommandError::from)
+    }
+}
+
+impl<N, W> ProfileEditor for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn save_profile(
+        &self,
+        name: ProfileName,
+        rules: BTreeSet<RuleName>,
+    ) -> Result<(), CommandError> {
+        let result = self
+            .inner
+            .profiles
+            .save_profile(name, rules)
+            .await
+            .map_err(CommandError::from);
+        self.refresh_tray();
+        result
+    }
+
+    async fn delete_profile(&self, name: ProfileName) -> Result<(), CommandError> {
+        let result = self
+            .inner
+            .profiles
+            .delete_profile(&name)
+            .await
+            .map_err(CommandError::from);
+        self.refresh_tray();
+        result
+    }
+}
+
+impl<N, W> ProfileNetworkAdmin for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn set_network_binding(
+        &self,
+        connection_id: String,
+        profile: ProfileName,
+    ) -> Result<(), CommandError> {
+        let result = self
+            .inner
+            .profiles
+            .set_network_binding(connection_id, profile)
+            .await
+            .map_err(CommandError::from);
+        self.refresh_tray();
+        result
+    }
+
+    async fn remove_network_binding(&self, connection_id: String) -> Result<(), CommandError> {
+        self.inner
+            .profiles
+            .remove_network_binding(&connection_id)
+            .await
+            .map_err(CommandError::from)
+    }
+
+    async fn set_auto_switch(&self, enabled: bool) -> Result<(), CommandError> {
+        let result = self
+            .inner
+            .profiles
+            .set_auto_switch(enabled)
+            .await
+            .map_err(CommandError::from);
+        self.refresh_tray();
+        result
     }
 }
 
@@ -275,10 +367,16 @@ where
             })
             .collect();
         let stats = lock(&self.inner.stats).clone();
+        let profile = self
+            .inner
+            .profiles
+            .summary()
+            .active
+            .map(|name| name.to_string());
         std::future::ready(SnapshotDto {
             mode: self.inner.cell.get().as_str().to_owned(),
             daemon_online: self.inner.link.is_online(),
-            profile: None,
+            profile,
             pending,
             counts: CountsDto::from(&stats),
             rules: stats.rules,
@@ -388,6 +486,11 @@ where
             ActionId::SetMode(setting) => {
                 if let Err(error) = self.set_mode(Mode::from(setting)).await {
                     warn!(%error, "tray could not switch mode");
+                }
+            }
+            ActionId::SwitchProfile(name) => {
+                if let Err(error) = self.inner.profiles.switch(&name).await {
+                    warn!(%error, "tray could not switch profile");
                 }
             }
             ActionId::Pause(minutes) => {

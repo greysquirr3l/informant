@@ -1,5 +1,6 @@
 //! End-to-end tests over temp-dir sockets.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::future::{Future, ready};
 use std::io;
@@ -19,13 +20,13 @@ use super::{IpcConfig, IpcHandle, MAX_CONNECTIONS, Subscribers, bind_private, se
 use crate::adapters::secondary::agent_client::AgentClient;
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{
-    BlocklistDto, BlocklistsDto, Envelope, EventDto, Request, Response, RuleDto, RuleListDto,
-    SnapshotDto, code,
+    BlocklistDto, BlocklistsDto, Envelope, EventDto, ProfilesDto, Request, Response, RuleDto,
+    RuleListDto, SnapshotDto, code,
 };
 use crate::application::ipc_commands::{
     BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, Dispatcher, ModeCommands,
-    ProfileCommands, PromptCommands, PromptViewSource, RuleCommands, RuleListSource,
-    SnapshotSource,
+    ProfileCommands, ProfileEditor, ProfileListSource, ProfileNetworkAdmin, PromptCommands,
+    PromptViewSource, RuleCommands, RuleListSource, SnapshotSource,
 };
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -89,6 +90,53 @@ impl RuleCommands for Fake {
 
 impl ProfileCommands for Fake {
     fn switch(&self, _name: ProfileName) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+}
+
+impl ProfileListSource for Fake {
+    fn profiles(&self) -> impl Future<Output = Result<ProfilesDto, CommandError>> + Send {
+        ready(Ok(ProfilesDto::default()))
+    }
+}
+
+impl ProfileEditor for Fake {
+    fn save_profile(
+        &self,
+        _name: ProfileName,
+        _rules: BTreeSet<RuleName>,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+
+    fn delete_profile(
+        &self,
+        _name: ProfileName,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+}
+
+impl ProfileNetworkAdmin for Fake {
+    fn set_network_binding(
+        &self,
+        _connection_id: String,
+        _profile: ProfileName,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+
+    fn remove_network_binding(
+        &self,
+        _connection_id: String,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+
+    fn set_auto_switch(
+        &self,
+        _enabled: bool,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
         ready(Ok(()))
     }
 }

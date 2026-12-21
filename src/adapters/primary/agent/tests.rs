@@ -173,6 +173,7 @@ impl Harness {
             ipc_socket: runtime_dir.join("informant").join("agent.sock"),
             history_path: dir.path().join("data/informant/history.db"),
             config_path: dir.path().join("config/informant/config.toml"),
+            profiles_path: dir.path().join("config/informant/profiles.toml"),
             blocklist_paths: BlocklistPaths {
                 metadata: dir.path().join("config/informant/blocklists.toml"),
                 data_dir: dir.path().join("data/informant/blocklists"),
@@ -557,7 +558,92 @@ async fn agent_ipc_drives_snapshot_mode_and_rule_toggle() -> R {
             },
         )
         .await?;
-    assert!(matches!(profile, Response::Error { .. }));
+    assert!(
+        matches!(&profile, Response::Error { code, .. } if code == crate::application::ipc::code::NOT_FOUND),
+        "{profile:?}"
+    );
+
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_ipc_edits_profiles_bindings_and_auto_switch() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+
+    let reply = peer
+        .request(
+            1,
+            Request::SaveProfile {
+                name: "Home".into(),
+                rules: vec!["allow-curl".into()],
+            },
+        )
+        .await?;
+    assert_eq!(reply, Response::Ok);
+
+    let profiles = match peer.request(2, Request::list_profiles()).await? {
+        Response::Profiles(profiles) => profiles,
+        other => return Err(format!("expected profiles, got {other:?}").into()),
+    };
+    assert_eq!(profiles.profiles.len(), 1);
+    let profile = profiles.profiles.first().ok_or("saved profile")?;
+    assert_eq!(profile.name, "Home");
+    assert_eq!(profile.rules, vec!["allow-curl".to_owned()]);
+    assert!(!profile.active);
+    assert!(!profiles.auto_switch);
+    assert_eq!(profiles.bindings, Vec::new());
+
+    let reply = peer
+        .request(
+            3,
+            Request::SetNetworkBinding {
+                connection_id: "HomeWiFi".into(),
+                profile: "Home".into(),
+            },
+        )
+        .await?;
+    assert_eq!(reply, Response::Ok);
+    let reply = peer
+        .request(4, Request::SetAutoSwitch { enabled: true })
+        .await?;
+    assert_eq!(reply, Response::Ok);
+
+    let profiles = match peer.request(5, Request::list_profiles()).await? {
+        Response::Profiles(profiles) => profiles,
+        other => return Err(format!("expected profiles, got {other:?}").into()),
+    };
+    assert!(profiles.auto_switch);
+    let binding = profiles.bindings.first().ok_or("binding")?;
+    assert_eq!(binding.connection_id, "HomeWiFi");
+    assert_eq!(binding.profile, "Home");
+
+    let reply = peer
+        .request(
+            6,
+            Request::RemoveNetworkBinding {
+                connection_id: "HomeWiFi".into(),
+            },
+        )
+        .await?;
+    assert_eq!(reply, Response::Ok);
+    let reply = peer
+        .request(
+            7,
+            Request::DeleteProfile {
+                name: "Home".into(),
+            },
+        )
+        .await?;
+    assert_eq!(reply, Response::Ok);
+    let profiles = match peer.request(8, Request::list_profiles()).await? {
+        Response::Profiles(profiles) => profiles,
+        other => return Err(format!("expected profiles, got {other:?}").into()),
+    };
+    assert_eq!(profiles.profiles, Vec::new());
+    assert_eq!(profiles.bindings, Vec::new());
 
     h.stop().await??;
     Ok(())

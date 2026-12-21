@@ -4,6 +4,7 @@
 //! wire request into a typed command and calls the matching one. The ports are
 //! implemented by the agent's wiring (daemon link, prompt queue, profiles).
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::NonZeroU32;
 
@@ -11,9 +12,10 @@ use thiserror::Error;
 
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{
-    BlocklistsDto, Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
+    BlocklistsDto, ProfilesDto, Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
 };
 use crate::application::ipc_parse::Command;
+use crate::application::profiles::ProfileError;
 use crate::application::prompt_wire::prompt_view_to_dto;
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -34,6 +36,16 @@ pub enum CommandError {
     /// Anything else.
     #[error("{0}")]
     Failed(String),
+}
+
+impl From<ProfileError> for CommandError {
+    fn from(error: ProfileError) -> Self {
+        match error {
+            ProfileError::NotFound(message) => Self::NotFound(message),
+            ProfileError::Unavailable(message) => Self::Unavailable(message),
+            other => Self::Failed(other.to_string()),
+        }
+    }
 }
 
 impl From<CommandError> for Response {
@@ -87,6 +99,47 @@ pub trait RuleCommands: Sync {
 pub trait ProfileCommands: Sync {
     /// Make `name` the active profile.
     fn switch(&self, name: ProfileName) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Lists profiles, bindings and auto-switch state.
+pub trait ProfileListSource: Sync {
+    /// Every stored profile plus the network bindings and current network.
+    fn profiles(&self) -> impl Future<Output = Result<ProfilesDto, CommandError>> + Send;
+}
+
+/// Creates, edits and deletes profiles.
+pub trait ProfileEditor: Sync {
+    /// Create a profile or replace its enabled rule set.
+    fn save_profile(
+        &self,
+        name: ProfileName,
+        rules: BTreeSet<RuleName>,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Delete a profile and its network bindings.
+    fn delete_profile(
+        &self,
+        name: ProfileName,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Maps networks to profiles and toggles auto-switch.
+pub trait ProfileNetworkAdmin: Sync {
+    /// Map `connection_id` to `profile`.
+    fn set_network_binding(
+        &self,
+        connection_id: String,
+        profile: ProfileName,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Remove the binding for `connection_id`.
+    fn remove_network_binding(
+        &self,
+        connection_id: String,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Turn auto-switch on or off.
+    fn set_auto_switch(
+        &self,
+        enabled: bool,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
 }
 
 /// Refreshes blocklist subscriptions.
@@ -151,6 +204,9 @@ pub trait Commands:
     + ModeCommands
     + RuleCommands
     + ProfileCommands
+    + ProfileListSource
+    + ProfileEditor
+    + ProfileNetworkAdmin
     + BlocklistCommands
     + BlocklistQuery
     + BlocklistAdmin
@@ -165,6 +221,9 @@ impl<T> Commands for T where
         + ModeCommands
         + RuleCommands
         + ProfileCommands
+        + ProfileListSource
+        + ProfileEditor
+        + ProfileNetworkAdmin
         + BlocklistCommands
         + BlocklistQuery
         + BlocklistAdmin
@@ -218,6 +277,24 @@ impl<C: Commands> Dispatcher<C> {
             Command::SaveRule(rule) => self.commands.save(*rule).await,
             Command::DeleteRule(name) => self.commands.delete(name).await,
             Command::SwitchProfile(name) => self.commands.switch(name).await,
+            Command::ListProfiles => match self.commands.profiles().await {
+                Ok(dto) => return Response::Profiles(dto),
+                Err(e) => Err(e),
+            },
+            Command::SaveProfile { name, rules } => self.commands.save_profile(name, rules).await,
+            Command::DeleteProfile(name) => self.commands.delete_profile(name).await,
+            Command::SetNetworkBinding {
+                connection_id,
+                profile,
+            } => {
+                self.commands
+                    .set_network_binding(connection_id, profile)
+                    .await
+            }
+            Command::RemoveNetworkBinding(connection_id) => {
+                self.commands.remove_network_binding(connection_id).await
+            }
+            Command::SetAutoSwitch(enabled) => self.commands.set_auto_switch(enabled).await,
             Command::RefreshBlocklist(name) => self.commands.refresh(name).await,
             Command::ListBlocklists => match self.commands.blocklists().await {
                 Ok(dto) => return Response::Blocklists(dto),

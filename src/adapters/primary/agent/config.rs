@@ -9,6 +9,7 @@ use crate::adapters::primary::grpc::SocketError;
 use crate::adapters::primary::ipc::socket_path;
 use crate::adapters::secondary::blocklist_store::{self, BlocklistPaths};
 use crate::adapters::secondary::config_file;
+use crate::adapters::secondary::profiles_store;
 
 /// How long shutdown waits for one owned task or connection to drain.
 pub(crate) const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
@@ -53,6 +54,14 @@ pub(crate) enum AgentError {
         /// What the file system or parser reported.
         reason: String,
     },
+    /// The profiles file path is one the agent never uses.
+    #[error("cannot use the profiles file at {path}: {reason}")]
+    Profiles {
+        /// The profiles path.
+        path: PathBuf,
+        /// What the file system or parser reported.
+        reason: String,
+    },
     /// The blocklist metadata store cannot be built.
     #[error("cannot open the blocklist store: {0}")]
     BlocklistStore(String),
@@ -75,6 +84,8 @@ pub(crate) struct AgentConfig {
     pub(crate) history_path: PathBuf,
     /// Settings file under `$XDG_CONFIG_HOME/informant/`.
     pub(crate) config_path: PathBuf,
+    /// Profiles and network bindings under `$XDG_CONFIG_HOME/informant/`.
+    pub(crate) profiles_path: PathBuf,
     /// Blocklist metadata and list directories.
     pub(crate) blocklist_paths: BlocklistPaths,
     /// Local offset used for "yesterday at HH:MM" labels. The agent has no
@@ -109,6 +120,8 @@ impl AgentConfig {
         let history_path = data_base.join("informant").join("history.db");
         let config_path =
             config_file::default_path(|key| env(key)).ok_or(AgentError::NoConfigDir)?;
+        let profiles_path =
+            profiles_store::default_path(|key| env(key)).ok_or(AgentError::NoConfigDir)?;
         let blocklist_paths =
             blocklist_store::default_paths(|key| env(key)).ok_or(AgentError::NoConfigDir)?;
         Ok(Self {
@@ -116,6 +129,7 @@ impl AgentConfig {
             ipc_socket,
             history_path,
             config_path,
+            profiles_path,
             blocklist_paths,
             utc_offset_secs: 0,
             shutdown_grace: DEFAULT_SHUTDOWN_GRACE,
@@ -161,6 +175,10 @@ mod tests {
         assert_eq!(
             config.config_path,
             PathBuf::from("/cfg/informant/config.toml")
+        );
+        assert_eq!(
+            config.profiles_path,
+            PathBuf::from("/cfg/informant/profiles.toml")
         );
         assert_eq!(
             config.blocklist_paths.metadata,
