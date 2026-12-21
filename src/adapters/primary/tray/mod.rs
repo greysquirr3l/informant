@@ -5,14 +5,19 @@
 //! channel to one consumer task, which calls [`TrayCommands::act`] under a
 //! timeout, so a slow command never blocks the D-Bus side.
 //!
-//! When no `StatusNotifierWatcher` or host exists, [`TrayService::spawn`]
-//! returns [`TrayError::NoHost`]. The agent keeps running without a tray; the
-//! wiring in `main` logs that once through tracing.
+//! When no `StatusNotifierWatcher` or host exists, [`TrayService::spawn_or_skip`]
+//! logs it once at warning level and returns `Ok(None)`, so the agent keeps
+//! running without a tray. [`TrayService::spawn`] returns [`TrayError::NoHost`]
+//! instead for callers that want to handle the missing host themselves.
+//!
+//! Nothing calls either entry point yet: `run_agent` in
+//! `adapters/primary/cli/commands.rs` is still a `NotWiredYet` hook, and the
+//! agent runtime assembly belongs to a later task.
 
 mod icons;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use ksni::menu::{RadioGroup, RadioItem, StandardItem, SubMenu};
@@ -21,6 +26,7 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
+use tracing::warn;
 
 use crate::application::tray_menu::{
     ActionId, Item, MenuModel, TrayCommands, TrayState, build_menu, icon_for, tooltip,
@@ -32,6 +38,8 @@ const ACTION_QUEUE: usize = 16;
 const ACT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Stable tray id.
 const TRAY_ID: &str = "io.github.greysquirr3l.informant";
+/// Guards the "no tray host" warning so it is emitted once per process.
+static NO_HOST_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Why the tray could not start.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -50,6 +58,32 @@ impl From<ksni::Error> for TrayError {
             ksni::Error::Watcher(_) | ksni::Error::WontShow => Self::NoHost,
             other => Self::Bus(other.to_string()),
         }
+    }
+}
+
+/// Whether a tray start failure means "continue without a tray".
+///
+/// Only a missing `StatusNotifierWatcher` or host is tolerated; a session-bus
+/// failure means something else is wrong and is surfaced to the caller.
+#[must_use]
+pub const fn should_skip(err: &TrayError) -> bool {
+    matches!(err, TrayError::NoHost)
+}
+
+/// Turn a start result into the agent's optional tray.
+///
+/// Kept separate from [`TrayService::spawn_or_skip`] so the no-host rule can
+/// be tested without a D-Bus session.
+fn resolve_start(result: Result<TrayService, TrayError>) -> Result<Option<TrayService>, TrayError> {
+    match result {
+        Ok(service) => Ok(Some(service)),
+        Err(err) if should_skip(&err) => {
+            if !NO_HOST_LOGGED.swap(true, Ordering::Relaxed) {
+                warn!("no StatusNotifier host; continuing without a tray");
+            }
+            Ok(None)
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -222,6 +256,27 @@ impl TrayService {
         })
     }
 
+    /// Register the tray, or report `Ok(None)` when the session has no
+    /// `StatusNotifierWatcher` host.
+    ///
+    /// A missing host is logged once at warning level so the agent can keep
+    /// running without a tray. Any other failure is returned to the caller.
+    ///
+    /// # Errors
+    ///
+    /// [`TrayError::Bus`] when the session bus is unreachable for a reason
+    /// other than a missing host.
+    pub async fn spawn_or_skip<C>(
+        commands: Arc<C>,
+        state: TrayState,
+        now: i64,
+    ) -> Result<Option<Self>, TrayError>
+    where
+        C: TrayCommands + Send + 'static,
+    {
+        resolve_start(Self::spawn(commands, state, now).await)
+    }
+
     /// Replace the shown state. `now` also refreshes relative texts such as
     /// "N min left", so callers should refresh about once a minute while
     /// paused.
@@ -362,11 +417,15 @@ mod tests {
         let spawn = TrayService::spawn(Arc::new(Noop), TrayState::default(), 0);
         assert_send(&spawn);
         drop(spawn);
+        let spawn_or_skip = TrayService::spawn_or_skip(Arc::new(Noop), TrayState::default(), 0);
+        assert_send(&spawn_or_skip);
+        drop(spawn_or_skip);
         let run = async {
             let service = TrayService::spawn(Arc::new(Noop), TrayState::default(), 0).await?;
             service.update(TrayState::default(), 1).await;
             let _ = service.dropped_actions();
             service.shutdown().await;
+            let _ = TrayService::spawn_or_skip(Arc::new(Noop), TrayState::default(), 0).await?;
             Ok::<(), TrayError>(())
         };
         assert_send(&run);
@@ -375,5 +434,23 @@ mod tests {
     #[test]
     fn missing_host_maps_to_no_host() {
         assert_eq!(TrayError::from(ksni::Error::WontShow), TrayError::NoHost);
+    }
+
+    #[test]
+    fn only_a_missing_host_is_skipped() {
+        assert!(should_skip(&TrayError::NoHost));
+        assert!(!should_skip(&TrayError::Bus("address in use".to_owned())));
+    }
+
+    #[test]
+    fn skip_path_returns_no_tray_not_an_error() {
+        let outcome = resolve_start(Err(TrayError::NoHost));
+        assert!(matches!(outcome, Ok(None)));
+    }
+
+    #[test]
+    fn bus_failure_is_still_an_error() {
+        let outcome = resolve_start(Err(TrayError::Bus("address in use".to_owned())));
+        assert!(matches!(outcome, Err(TrayError::Bus(_))));
     }
 }
