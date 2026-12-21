@@ -1,7 +1,7 @@
 //! The Control Center popover window (`informant control-center`).
 //!
 //! A compact on-demand window opened from the tray (SNI Activate or the menu
-//! entry) or the CLI. The window process never starts tokio: state and history
+//! entry) or the CLI. The window process never starts an async runtime: state and history
 //! are fetched once on open by blocking `AgentClient` and SQLite calls on
 //! GPUI's background executor, and refreshed after each command.
 //!

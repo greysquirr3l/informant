@@ -300,6 +300,21 @@ fn labels_are_escaped_and_initial_controls_are_disabled() -> R {
 }
 
 #[test]
+fn window_sources_never_reference_tokio() {
+    for (name, source) in [
+        ("mod.rs", include_str!("mod.rs")),
+        ("window.rs", include_str!("window.rs")),
+        ("client.rs", include_str!("client.rs")),
+        ("view.rs", include_str!("view.rs")),
+    ] {
+        assert!(
+            !source.contains("tokio"),
+            "{name} must stay free of an async runtime; updates run on the GPUI executor"
+        );
+    }
+}
+
+#[test]
 fn close_decisions_follow_escape_and_focus_loss() {
     use crate::application::control_center::{deactivation_closes, key_closes};
 

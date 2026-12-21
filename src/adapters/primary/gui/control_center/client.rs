@@ -1,13 +1,13 @@
 //! Blocking requests, SQLite history reads and clocks for the Control Center.
 //!
 //! Everything here runs on GPUI's background executor via `background_spawn`;
-//! the window process never starts tokio.
+//! the window process never starts an async runtime.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::adapters::secondary::agent_client::AgentClient;
-use crate::adapters::secondary::sqlite::{Mode, SqliteStore};
+use crate::adapters::secondary::sqlite::{Mode, SqliteStore, default_history_path};
 use crate::application::activity_chart::{ActivityChart, ActivityVm, ChartNow, Range};
 use crate::application::control_center::{
     APP_ROW_CAP, AppRowVm, DayTotals, app_rows, initial_span, span_bounds,
@@ -40,22 +40,6 @@ pub(super) fn now_nanos() -> i64 {
 /// monitor.
 pub(super) const fn utc_offset_secs() -> i32 {
     0
-}
-
-/// `$XDG_STATE_HOME/informant/history.sqlite3`, else
-/// `$HOME/.local/state/informant/history.sqlite3`, or `None` when neither
-/// variable names an absolute directory.
-pub(super) fn default_history_path() -> Option<PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .filter(|path| path.is_absolute())
-                .map(|home| home.join(".local").join("state"))
-        })?;
-    Some(state.join("informant").join("history.sqlite3"))
 }
 
 /// Every IPC read the popover needs from one connection.
