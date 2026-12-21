@@ -51,6 +51,8 @@ pub enum Command {
     Mode(ModeArgs),
     /// Stop filtering for a while.
     Pause(PauseArgs),
+    /// Open the settings window.
+    Settings,
 }
 
 /// A monitor tab `--tab` can deep-link to.
@@ -264,6 +266,12 @@ mod tests {
                 mode: ModeSetting::SilentDeny
             })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn settings_subcommand_parses() -> R {
+        assert!(matches!(parse(&["settings"])?.command, Command::Settings));
         Ok(())
     }
 

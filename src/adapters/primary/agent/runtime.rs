@@ -44,6 +44,7 @@ use crate::application::prompt_flow::{FlowConfig, LaunchError, PromptFlow};
 use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::RecordAlert;
 use crate::application::set_mode::{ModeCell, SetMode};
+use crate::application::settings::Settings;
 use crate::application::sync_config::SyncConfig;
 use crate::domain::prompt::{Decision, PromptLimits};
 use crate::domain::rule::Rule;
@@ -55,7 +56,7 @@ use super::core::{
     AgentCore, AgentLauncher, BlocklistControllerOf, CoreInner, Flow, FlowGateway,
     ModeControllerOf, SharedLauncher, SharedNotifier, SilentEvents,
 };
-use super::history::{EventIngress, HistoryWriter};
+use super::history::{EventIngress, HistoryWriter, RetentionPolicy};
 use super::profiles::{AgentRuleLink, NetworkAutoSwitch, spawn_network_auto_switch};
 use super::state::{RecentDenied, lock};
 use super::tasks::{OwnedTask, spawn_periodic};
@@ -208,12 +209,13 @@ where
     W: AgentLauncher + Send + Sync + 'static,
     F: Future<Output = ()>,
 {
-    let settings = open_settings(&config)?;
+    let (settings_file, settings) = open_settings(&config)?;
     let clock = SystemClock;
     let link = DaemonLinkAdapter::new(LinkLimits::default());
-    let (cell, mode) = build_mode(&settings, &link, clock);
-    let (ingress, history) = open_history(&config, clock).await?;
-    let flow = build_flow(&config, &services, clock);
+    let (cell, mode) = build_mode(&settings_file, &link, clock);
+    let retention = Arc::new(Mutex::new(RetentionPolicy::from_settings(&settings)));
+    let (ingress, history) = open_history(&config, clock, Arc::clone(&retention)).await?;
+    let flow = build_flow(&config, &services, clock, settings.prompt_limits());
     let (blocklists, scheduler) = build_blocklists(&config, &link, clock)?;
     let subscribers = Subscribers::new();
     let recent = RecentDenied::new();
@@ -228,6 +230,8 @@ where
         inner: Arc::new(CoreInner {
             link: link.clone(),
             mode: Arc::clone(&mode),
+            settings: settings_file,
+            retention,
             cell: cell.clone(),
             flow: Arc::clone(&flow),
             clock,
@@ -327,24 +331,40 @@ fn open_profiles(
     })
 }
 
-fn open_settings(config: &AgentConfig) -> Result<ConfigFile, AgentError> {
-    let settings = ConfigFile::new(&config.config_path).map_err(|error| AgentError::Settings {
+fn open_settings(config: &AgentConfig) -> Result<(ConfigFile, Settings), AgentError> {
+    let file = ConfigFile::new(&config.config_path).map_err(|error| AgentError::Settings {
         path: config.config_path.clone(),
         reason: error.to_string(),
     })?;
-    match settings.load_checked() {
-        Ok((_, warnings)) => {
+    let settings = match file.load_settings_checked() {
+        Ok((settings, warnings)) => {
             for warning in warnings {
                 match warning {
                     ConfigWarning::UnknownMode(mode) => {
                         warn!(mode, "settings named an unknown mode; using Alert");
                     }
+                    ConfigWarning::UnknownTheme(theme) => {
+                        warn!(
+                            theme,
+                            "settings named an unknown theme; following the environment"
+                        );
+                    }
+                    ConfigWarning::UnknownBlocklistRefresh(refresh) => {
+                        warn!(
+                            refresh,
+                            "settings named an unknown blocklist cadence; using daily"
+                        );
+                    }
                 }
             }
+            settings
         }
-        Err(error) => warn!(%error, "cannot read settings; using defaults"),
-    }
-    Ok(settings)
+        Err(error) => {
+            warn!(%error, "cannot read settings; using defaults");
+            Settings::default()
+        }
+    };
+    Ok((file, settings))
 }
 
 fn build_mode(
@@ -365,6 +385,7 @@ fn build_mode(
 async fn open_history(
     config: &AgentConfig,
     clock: SystemClock,
+    retention: Arc<Mutex<RetentionPolicy>>,
 ) -> Result<(Arc<EventIngress>, HistoryWriter), AgentError> {
     let history_path = config.history_path.clone();
     let failure = |reason: String| AgentError::History {
@@ -378,7 +399,7 @@ async fn open_history(
     .map_err(|error| failure(error.to_string()))?
     .map_err(|error| failure(error.to_string()))?;
     let ingress = EventIngress::new();
-    let writer = HistoryWriter::spawn(store, Arc::clone(&ingress), clock);
+    let writer = HistoryWriter::spawn(store, Arc::clone(&ingress), clock, retention);
     Ok((ingress, writer))
 }
 
@@ -386,6 +407,7 @@ fn build_flow<N, W>(
     config: &AgentConfig,
     services: &AgentServices<N, W>,
     clock: SystemClock,
+    limits: PromptLimits,
 ) -> Arc<Flow<N, W>>
 where
     N: Notifier + Send + Sync + 'static,
@@ -395,7 +417,7 @@ where
         SharedNotifier(Arc::clone(&services.notifier)),
         SharedLauncher(Arc::clone(&services.launcher)),
         clock,
-        PromptLimits::default(),
+        limits,
         FlowConfig {
             default_decision: Decision::once(Verdict::Deny),
             utc_offset_secs: config.utc_offset_secs,

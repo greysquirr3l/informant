@@ -17,7 +17,9 @@ use crate::application::activity_chart::{
 use crate::application::control_center::{
     APP_ROW_CAP, AppUsage, DayTotals, app_rows, initial_span, span_bounds,
 };
-use crate::application::ipc::{BlocklistDto, CountsDto, DeniedDto, ProfileDto, SnapshotDto, mode};
+use crate::application::ipc::{
+    BlocklistDto, CountsDto, DeniedDto, ProfileDto, SettingsDto, SnapshotDto, mode,
+};
 use crate::application::record_event::StoreError;
 
 type R = Result<(), Box<dyn std::error::Error>>;
@@ -97,12 +99,9 @@ fn fixture(denied_open: bool) -> Result<UiState, Box<dyn std::error::Error>> {
             daemon_online: true,
             profile: Some("Office".to_owned()),
             pending: Vec::new(),
-            counts: CountsDto {
-                connections: 1_500,
-                allowed: 1_460,
-                denied: 40,
-            },
+            counts: counts(),
             rules: 3,
+            settings: SettingsDto::default(),
         }),
         profiles: vec![
             ProfileDto {
@@ -147,6 +146,14 @@ fn fixture(denied_open: bool) -> Result<UiState, Box<dyn std::error::Error>> {
         }),
         notice: None,
     })
+}
+
+fn counts() -> CountsDto {
+    CountsDto {
+        connections: 1_500,
+        allowed: 1_460,
+        denied: 40,
+    }
 }
 
 struct Shell {

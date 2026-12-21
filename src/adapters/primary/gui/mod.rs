@@ -16,6 +16,7 @@ pub mod profiles_html;
 pub mod prompt;
 pub mod rules;
 pub mod rules_html;
+pub mod settings;
 pub mod theme;
 
 mod tokens;

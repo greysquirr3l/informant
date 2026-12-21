@@ -191,6 +191,12 @@ impl<L: DaemonLink, S: ModeStore, K: Clock> ModeController<L, S, K> {
     pub const fn pause_handler(&self) -> &PauseFiltering<L, S, K> {
         &self.pause
     }
+
+    /// The lock that serialises writes to the settings file, shared with the
+    /// settings update handler.
+    pub const fn settings_lock(&self) -> &Mutex<()> {
+        &self.settings_lock
+    }
 }
 
 fn failed(e: impl std::fmt::Display) -> CommandError {
@@ -218,6 +224,16 @@ impl<L: DaemonLink, S: ModeStore, K: Clock> ModeCommands for ModeController<L, S
                 }
                 other => failed(other),
             })
+    }
+
+    async fn resume_filtering(&self) -> Result<(), CommandError> {
+        let _guard = self.settings_lock.lock().await;
+        self.pause.resume_now().await.map_err(|e| match e {
+            PauseError::Link(LinkError::Offline) => {
+                CommandError::Unavailable("daemon offline".into())
+            }
+            other => failed(other),
+        })
     }
 }
 

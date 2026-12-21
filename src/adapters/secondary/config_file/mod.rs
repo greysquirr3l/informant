@@ -2,15 +2,25 @@
 //!
 //! Written atomically (temp file in the same directory, fsync, rename) with
 //! mode 0600 in a 0700 directory. Never writes under `/etc`.
+//!
+//! One writer: the agent owns the file. Saves merge into the parsed table so
+//! keys this build does not know (and keys owned by another writer) survive.
+//! A malformed file or a known key with the wrong type is refused instead of
+//! overwritten.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use toml::{Table, Value};
 
 use crate::application::set_mode::{AppConfig, ConfigError, ModeSetting, ModeStore};
+use crate::application::settings::{
+    MAX_HISTORY_ROWS, MAX_PROMPT_TIMEOUT_SECS, Settings, SettingsStore, ThemeSetting,
+};
+use crate::domain::blocklist::Refresh;
 
 /// Largest settings file that is read.
 pub const MAX_CONFIG_BYTES: u64 = 64 * 1024;
@@ -20,12 +30,20 @@ pub const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 pub enum ConfigWarning {
     /// `mode` named no known mode; Alert was used.
     UnknownMode(String),
+    /// `theme` named no known theme; the environment decides.
+    UnknownTheme(String),
+    /// `[blocklist] refresh` named no known cadence; daily was used.
+    UnknownBlocklistRefresh(String),
 }
 
-#[derive(Deserialize, Serialize, Default)]
+#[derive(Deserialize, Default)]
 struct GeoipIn {
-    #[serde(skip_serializing_if = "Option::is_none")]
     database: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct BlocklistIn {
+    refresh: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -33,15 +51,13 @@ struct FileIn {
     mode: Option<String>,
     resume_filtering_at: Option<i64>,
     geoip: Option<GeoipIn>,
-}
-
-#[derive(Serialize)]
-struct FileOut {
-    mode: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    resume_filtering_at: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    geoip: Option<GeoipIn>,
+    splash: Option<bool>,
+    theme: Option<String>,
+    reduce_motion: Option<bool>,
+    prompt_timeout_secs: Option<u32>,
+    history_max_rows: Option<u64>,
+    history_max_age_days: Option<u32>,
+    blocklist: Option<BlocklistIn>,
 }
 
 /// `$XDG_CONFIG_HOME/informant/config.toml`, else `$HOME/.config/informant/config.toml`.
@@ -67,6 +83,26 @@ fn io_err(e: &std::io::Error) -> ConfigError {
     ConfigError::Io(e.to_string())
 }
 
+/// Take the table stored under `key`, creating an empty one when absent.
+fn take_table(table: &mut Table, key: &str) -> Result<Table, ConfigError> {
+    match table.remove(key) {
+        None => Ok(Table::new()),
+        Some(Value::Table(inner)) => Ok(inner),
+        Some(_) => Err(ConfigError::Parse(format!("`{key}` must be a table"))),
+    }
+}
+
+fn set_optional_integer(table: &mut Table, key: &str, value: Option<i64>) {
+    match value {
+        Some(value) => {
+            table.insert(key.to_owned(), Value::Integer(value));
+        }
+        None => {
+            table.remove(key);
+        }
+    }
+}
+
 impl ConfigFile {
     /// Use `path` for the settings.
     ///
@@ -90,8 +126,8 @@ impl ConfigFile {
         &self.path
     }
 
-    /// Read the settings file, or `None` when it does not exist yet.
-    fn read_in(&self) -> Result<Option<FileIn>, ConfigError> {
+    /// Read the file as text, or `None` when it does not exist yet.
+    fn read_text(&self) -> Result<Option<String>, ConfigError> {
         let file = match File::open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
@@ -104,10 +140,29 @@ impl ConfigFile {
         if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_BYTES) {
             return Err(ConfigError::TooLarge(MAX_CONFIG_BYTES));
         }
-        let text = String::from_utf8(bytes).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        String::from_utf8(bytes)
+            .map(Some)
+            .map_err(|e| ConfigError::Parse(e.to_string()))
+    }
+
+    /// Parse the file into both the typed known keys and the raw table.
+    ///
+    /// Deserialising twice is deliberate: `FileIn` rejects a known key with
+    /// the wrong type, while the raw table keeps every unknown key for us to
+    /// write back untouched.
+    fn read_parsed(&self) -> Result<Option<(FileIn, Table)>, ConfigError> {
+        let Some(text) = self.read_text()? else {
+            return Ok(None);
+        };
+        let table: Table = toml::from_str(&text).map_err(|e| ConfigError::Parse(e.to_string()))?;
         let parsed: FileIn =
             toml::from_str(&text).map_err(|e| ConfigError::Parse(e.to_string()))?;
-        Ok(Some(parsed))
+        Ok(Some((parsed, table)))
+    }
+
+    /// The typed known keys, or `None` when the file does not exist.
+    fn read_in(&self) -> Result<Option<FileIn>, ConfigError> {
+        Ok(self.read_parsed()?.map(|(parsed, _)| parsed))
     }
 
     /// The configured `GeoIP` database path (`[geoip] database`), if any.
@@ -154,6 +209,77 @@ impl ConfigFile {
         ))
     }
 
+    /// Load every setting plus warnings for values that named nothing known.
+    ///
+    /// Numeric fields are clamped into their accepted range so a hand-edited
+    /// file can never make the agent run with a zero timeout or row cap; the
+    /// update path still refuses out-of-range values instead of clamping.
+    ///
+    /// # Errors
+    /// Fails on I/O errors, an oversize file, invalid TOML, or a known key
+    /// with the wrong type.
+    pub fn load_settings_checked(&self) -> Result<(Settings, Vec<ConfigWarning>), ConfigError> {
+        let defaults = Settings::default();
+        let Some(parsed) = self.read_in()? else {
+            return Ok((defaults, Vec::new()));
+        };
+        let mut warnings = Vec::new();
+        let mode = match parsed.mode.as_deref().map(str::parse::<ModeSetting>) {
+            None => defaults.mode,
+            Some(Ok(mode)) => mode,
+            Some(Err(e)) => {
+                warnings.push(ConfigWarning::UnknownMode(e.0));
+                defaults.mode
+            }
+        };
+        let theme = match parsed.theme.as_deref().map(str::parse::<ThemeSetting>) {
+            None => defaults.theme,
+            Some(Ok(theme)) => theme,
+            Some(Err(e)) => {
+                warnings.push(ConfigWarning::UnknownTheme(e.0));
+                defaults.theme
+            }
+        };
+        let blocklist_refresh = match parsed.blocklist.as_ref().and_then(|b| b.refresh.as_deref()) {
+            None => defaults.blocklist_refresh,
+            Some(text) => {
+                if let Ok(refresh) = text.parse::<Refresh>() {
+                    refresh
+                } else {
+                    warnings.push(ConfigWarning::UnknownBlocklistRefresh(text.to_owned()));
+                    defaults.blocklist_refresh
+                }
+            }
+        };
+        let geoip_database = parsed
+            .geoip
+            .and_then(|geoip| geoip.database)
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| !raw.is_empty());
+        let settings = Settings {
+            mode,
+            resume_filtering_at: parsed.resume_filtering_at,
+            geoip_database,
+            splash: parsed.splash.unwrap_or(defaults.splash),
+            theme,
+            reduce_motion: parsed.reduce_motion,
+            prompt_timeout_secs: parsed
+                .prompt_timeout_secs
+                .unwrap_or(defaults.prompt_timeout_secs)
+                .clamp(1, MAX_PROMPT_TIMEOUT_SECS),
+            history_max_rows: parsed
+                .history_max_rows
+                .unwrap_or(defaults.history_max_rows)
+                .clamp(1, MAX_HISTORY_ROWS),
+            history_max_age_days: parsed
+                .history_max_age_days
+                .unwrap_or(defaults.history_max_age_days)
+                .max(1),
+            blocklist_refresh,
+        };
+        Ok((settings, warnings))
+    }
+
     fn write_temp(&self, dir: &Path, text: &str) -> Result<PathBuf, ConfigError> {
         let name = self
             .path
@@ -180,14 +306,9 @@ impl ConfigFile {
         }
         Ok(tmp)
     }
-}
 
-impl ModeStore for ConfigFile {
-    fn load(&self) -> Result<AppConfig, ConfigError> {
-        self.load_checked().map(|(config, _)| config)
-    }
-
-    fn save(&self, config: &AppConfig) -> Result<(), ConfigError> {
+    /// Write `table` atomically, creating the directory if needed.
+    fn write_table(&self, table: &Table) -> Result<(), ConfigError> {
         let dir = self
             .path
             .parent()
@@ -198,16 +319,7 @@ impl ModeStore for ConfigFile {
             .mode(0o700)
             .create(dir)
             .map_err(|e| io_err(&e))?;
-        // Preserve `[geoip]` across a mode save. Refuse to overwrite a
-        // malformed file instead of silently dropping fields we could not
-        // read; a missing file yields `None` and is fine.
-        let geoip = self.read_in()?.and_then(|parsed| parsed.geoip);
-        let text = toml::to_string(&FileOut {
-            mode: config.mode.as_str(),
-            resume_filtering_at: config.resume_filtering_at,
-            geoip,
-        })
-        .map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let text = toml::to_string(table).map_err(|e| ConfigError::Parse(e.to_string()))?;
         let tmp = self.write_temp(dir, &text)?;
         if let Err(e) = fs::rename(&tmp, &self.path) {
             let _ = fs::remove_file(&tmp);
@@ -221,6 +333,97 @@ impl ModeStore for ConfigFile {
     }
 }
 
+impl ModeStore for ConfigFile {
+    fn load(&self) -> Result<AppConfig, ConfigError> {
+        self.load_checked().map(|(config, _)| config)
+    }
+
+    fn save(&self, config: &AppConfig) -> Result<(), ConfigError> {
+        // Refuse to overwrite a malformed file instead of silently dropping
+        // fields we could not read; a missing file yields `None` and is fine.
+        let mut table = match self.read_parsed()? {
+            Some((_, table)) => table,
+            None => Table::new(),
+        };
+        table.insert("mode".into(), Value::String(config.mode.as_str().into()));
+        set_optional_integer(
+            &mut table,
+            "resume_filtering_at",
+            config.resume_filtering_at,
+        );
+        self.write_table(&table)
+    }
+}
+
+impl SettingsStore for ConfigFile {
+    fn load_settings(&self) -> Result<Settings, ConfigError> {
+        self.load_settings_checked().map(|(settings, _)| settings)
+    }
+
+    fn save_settings(&self, settings: &Settings) -> Result<(), ConfigError> {
+        settings
+            .validate()
+            .map_err(|error| ConfigError::Parse(error.to_string()))?;
+        let mut table = match self.read_parsed()? {
+            Some((_, table)) => table,
+            None => Table::new(),
+        };
+        table.insert("mode".into(), Value::String(settings.mode.as_str().into()));
+        set_optional_integer(
+            &mut table,
+            "resume_filtering_at",
+            settings.resume_filtering_at,
+        );
+        table.insert("splash".into(), Value::Boolean(settings.splash));
+        table.insert(
+            "theme".into(),
+            Value::String(settings.theme.as_str().into()),
+        );
+        match settings.reduce_motion {
+            Some(on) => {
+                table.insert("reduce_motion".into(), Value::Boolean(on));
+            }
+            None => {
+                table.remove("reduce_motion");
+            }
+        }
+        table.insert(
+            "prompt_timeout_secs".into(),
+            Value::Integer(i64::from(settings.prompt_timeout_secs)),
+        );
+        table.insert(
+            "history_max_rows".into(),
+            Value::Integer(
+                i64::try_from(settings.history_max_rows)
+                    .map_err(|_| ConfigError::Parse("history_max_rows is too large".into()))?,
+            ),
+        );
+        table.insert(
+            "history_max_age_days".into(),
+            Value::Integer(i64::from(settings.history_max_age_days)),
+        );
+        let mut geoip = take_table(&mut table, "geoip")?;
+        match &settings.geoip_database {
+            Some(path) => {
+                geoip.insert("database".into(), Value::String(path.clone()));
+            }
+            None => {
+                geoip.remove("database");
+            }
+        }
+        if !geoip.is_empty() {
+            table.insert("geoip".into(), Value::Table(geoip));
+        }
+        let mut blocklist = take_table(&mut table, "blocklist")?;
+        blocklist.insert(
+            "refresh".into(),
+            Value::String(settings.blocklist_refresh.as_str().into()),
+        );
+        table.insert("blocklist".into(), Value::Table(blocklist));
+        self.write_table(&table)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +433,21 @@ mod tests {
 
     fn file_in(dir: &Path) -> Result<ConfigFile, ConfigError> {
         ConfigFile::new(dir.join("informant").join("config.toml"))
+    }
+
+    fn full_settings() -> Settings {
+        Settings {
+            mode: ModeSetting::SilentDeny,
+            resume_filtering_at: Some(1_700_000_000),
+            geoip_database: Some("/home/u/GeoLite2-Country.mmdb".into()),
+            splash: false,
+            theme: ThemeSetting::Light,
+            reduce_motion: Some(true),
+            prompt_timeout_secs: 45,
+            history_max_rows: 1_000,
+            history_max_age_days: 7,
+            blocklist_refresh: Refresh::Weekly,
+        }
     }
 
     #[test]
@@ -251,6 +469,7 @@ mod tests {
     fn missing_file_gives_defaults() -> R {
         let tmp = tempfile::tempdir()?;
         assert_eq!(file_in(tmp.path())?.load()?, AppConfig::default());
+        assert_eq!(file_in(tmp.path())?.load_settings()?, Settings::default());
         Ok(())
     }
 
@@ -299,6 +518,7 @@ mod tests {
         fs::create_dir_all(tmp.path().join("informant"))?;
         fs::write(f.path(), "mode = = =")?;
         assert!(matches!(f.load(), Err(ConfigError::Parse(_))));
+        assert!(matches!(f.load_settings(), Err(ConfigError::Parse(_))));
         Ok(())
     }
 
@@ -365,6 +585,111 @@ mod tests {
         assert_eq!(names, vec![std::ffi::OsString::from("config.toml")]);
         assert_eq!(fs::metadata(f.path())?.permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::metadata(&dir)?.permissions().mode() & 0o777, 0o700);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_round_trip_persists_every_key() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        let settings = full_settings();
+        f.save_settings(&settings)?;
+        assert_eq!(f.load_settings()?, settings);
+        let defaults = Settings::default();
+        f.save_settings(&defaults)?;
+        assert_eq!(f.load_settings()?, defaults);
+        assert_eq!(f.geoip_database()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn saving_settings_preserves_unknown_keys_and_sibling_tables() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        fs::write(
+            f.path(),
+            "future = 3\nmode = \"alert\"\n[extra]\nx = 1\n[geoip]\ndatabase = \"/old\"\nother = 2\n[blocklist]\nrefresh = \"daily\"\nuntouched = true\n",
+        )?;
+        f.save_settings(&full_settings())?;
+        f.save(&AppConfig {
+            mode: ModeSetting::DenyAll,
+            resume_filtering_at: Some(5),
+        })?;
+        let saved: Table = toml::from_str(&fs::read_to_string(f.path())?)?;
+        assert_eq!(saved.get("future"), Some(&Value::Integer(3)));
+        assert_eq!(
+            saved.get("extra").and_then(|v| v.get("x")),
+            Some(&Value::Integer(1))
+        );
+        assert_eq!(
+            saved.get("geoip").and_then(|v| v.get("other")),
+            Some(&Value::Integer(2))
+        );
+        assert_eq!(
+            saved.get("geoip").and_then(|v| v.get("database")),
+            Some(&Value::String("/home/u/GeoLite2-Country.mmdb".into()))
+        );
+        assert_eq!(
+            saved.get("blocklist").and_then(|v| v.get("untouched")),
+            Some(&Value::Boolean(true))
+        );
+        assert_eq!(saved.get("mode"), Some(&Value::String("deny-all".into())));
+        assert_eq!(saved.get("splash"), Some(&Value::Boolean(false)));
+        assert_eq!(saved.get("theme"), Some(&Value::String("light".into())));
+        Ok(())
+    }
+
+    #[test]
+    fn saving_settings_refuses_a_known_key_with_the_wrong_type() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        let wrong = "prompt_timeout_secs = \"soon\"\n";
+        fs::write(f.path(), wrong)?;
+        assert!(matches!(
+            f.save_settings(&full_settings()),
+            Err(ConfigError::Parse(_))
+        ));
+        assert_eq!(fs::read_to_string(f.path())?, wrong);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_theme_and_refresh_warn_and_fall_back() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        fs::write(
+            f.path(),
+            "theme = \"sepia\"\n[blocklist]\nrefresh = \"often\"\n",
+        )?;
+        let (settings, warnings) = f.load_settings_checked()?;
+        assert_eq!(settings.theme, ThemeSetting::System);
+        assert_eq!(settings.blocklist_refresh, Refresh::Daily);
+        assert_eq!(
+            warnings,
+            vec![
+                ConfigWarning::UnknownTheme("sepia".into()),
+                ConfigWarning::UnknownBlocklistRefresh("often".into()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn hand_edited_out_of_range_numbers_are_clamped_on_load() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        fs::write(
+            f.path(),
+            "prompt_timeout_secs = 0\nhistory_max_rows = 0\nhistory_max_age_days = 0\n",
+        )?;
+        let settings = f.load_settings()?;
+        assert_eq!(settings.prompt_timeout_secs, 1);
+        assert_eq!(settings.history_max_rows, 1);
+        assert_eq!(settings.history_max_age_days, 1);
         Ok(())
     }
 

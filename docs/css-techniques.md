@@ -119,3 +119,7 @@ Recommended HTML (small, semantic):
 ```
 
 Keyboard: all controls are real `<button>`/`<input>`, so they sit in natural tab order; `:focus-visible` rings verified via the shim. Enter/Space/Escape (close popover) behaviour is sparklemotion's and was not re-tested. Never add glow, blur or motion beyond width/colour transitions to these controls (see NOT USED).
+
+## Settings window (T33)
+
+`assets/css/settings.css` introduces no new technique: it only lays out the verified families from rows 01 (connected button group for Mode/Theme/Reduced motion/Blocklist cadence), 03 (toggle switch for the splash), 05 (floating-label field for the GeoIP path and numeric limits) and 13a/b (accent colour and focus ring), plus the existing `.btn` actions. No animations or transitions are added there, so the shared reduced-motion rules in `components.css` stay sufficient.

@@ -180,6 +180,14 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
         self.lock().default_decision = decision;
     }
 
+    /// Replace the prompt queue limits (the user timeout comes from the
+    /// settings); the queue clamps the timeout and evicts resolved prompts
+    /// beyond the new caps now.
+    pub fn set_limits(&self, limits: PromptLimits) {
+        let now = self.clock.now_nanos();
+        self.lock().queue.set_limits(limits, now);
+    }
+
     /// Open prompts, oldest first, with the view text the domain built and
     /// how long each has been open.
     #[must_use]

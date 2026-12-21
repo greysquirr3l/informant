@@ -18,6 +18,7 @@ use tracing::{debug, warn};
 use crate::adapters::secondary::sqlite::{DEFAULT_MAX_AGE_NANOS, DEFAULT_MAX_ROWS, SqliteStore};
 use crate::application::prompt_flow::NanoClock;
 use crate::application::record_event::{EventSink, NewEvent, StoreError};
+use crate::application::settings::Settings;
 
 use super::clock::SystemClock;
 
@@ -30,6 +31,35 @@ pub(crate) const PRUNE_INTERVAL: Duration = Duration::from_secs(3600);
 
 fn lock_store(store: &Mutex<SqliteStore>) -> MutexGuard<'_, SqliteStore> {
     store.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// History retention caps; replaced live when the settings change. Defaults
+/// match the store constants so behaviour is unchanged until a setting moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RetentionPolicy {
+    /// Maximum rows kept.
+    pub(crate) max_rows: u64,
+    /// Maximum row age in nanoseconds.
+    pub(crate) max_age_nanos: i64,
+}
+
+impl RetentionPolicy {
+    /// The caps named by the stored settings.
+    pub(crate) fn from_settings(settings: &Settings) -> Self {
+        Self {
+            max_rows: settings.history_max_rows,
+            max_age_nanos: settings.history_max_age_nanos(),
+        }
+    }
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_rows: DEFAULT_MAX_ROWS,
+            max_age_nanos: DEFAULT_MAX_AGE_NANOS,
+        }
+    }
 }
 
 /// Bounded ingress of events waiting for the writer. Full means drop-oldest.
@@ -100,11 +130,16 @@ async fn flush_batch(store: &Arc<Mutex<SqliteStore>>, ingress: &EventIngress) {
     }
 }
 
-async fn prune(store: &Arc<Mutex<SqliteStore>>, now_nanos: i64) {
+async fn prune(
+    store: &Arc<Mutex<SqliteStore>>,
+    retention: &Arc<Mutex<RetentionPolicy>>,
+    now_nanos: i64,
+) {
+    let policy = *retention.lock().unwrap_or_else(PoisonError::into_inner);
     let store = Arc::clone(store);
     let joined = tokio::task::spawn_blocking(move || {
         let mut guard = lock_store(&store);
-        let stats = guard.prune(DEFAULT_MAX_ROWS, DEFAULT_MAX_AGE_NANOS, now_nanos)?;
+        let stats = guard.prune(policy.max_rows, policy.max_age_nanos, now_nanos)?;
         guard.wal_checkpoint_truncate()?;
         drop(guard);
         Ok::<_, StoreError>(stats)
@@ -137,6 +172,7 @@ impl HistoryWriter {
         store: SqliteStore,
         ingress: Arc<EventIngress>,
         clock: SystemClock,
+        retention: Arc<Mutex<RetentionPolicy>>,
     ) -> Self {
         let store = Arc::new(Mutex::new(store));
         let task_ingress = Arc::clone(&ingress);
@@ -152,7 +188,9 @@ impl HistoryWriter {
                 tokio::select! {
                     _ = &mut stop => break,
                     _ = flush_at.tick() => flush_batch(&store, &task_ingress).await,
-                    _ = prune_at.tick() => prune(&store, clock.now_nanos()).await,
+                    _ = prune_at.tick() => {
+                        prune(&store, &retention, clock.now_nanos()).await;
+                    }
                 }
             }
             flush_batch(&store, &task_ingress).await;

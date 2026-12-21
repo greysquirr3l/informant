@@ -1,0 +1,57 @@
+/*
+ * Settings window layout. Every interactive family comes from components.css:
+ * connected button group (fixture 01), toggle switch (fixture 03),
+ * floating-label field (fixture 05), buttons (fixture 06) and the shared focus
+ * ring (fixture 13). No new technique: this file only places those families in
+ * cards. Colours come from theme.css tokens only; no animations or transitions.
+ */
+
+.s-page {
+  height: 100%;
+  overflow: auto;
+  padding: 24px 28px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.s-head h1 { margin: 0; font-size: 22px; font-weight: 700; }
+.s-head p { margin: 4px 0 0; max-width: 620px; color: var(--muted); }
+.s-form { display: flex; flex-direction: column; gap: 14px; }
+.s-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.s-card h2 { margin: 0; font-size: 15px; font-weight: 700; }
+.s-row { display: flex; align-items: center; gap: 18px; min-height: 44px; }
+.s-label { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.s-label .t { font-weight: 600; }
+.s-label .d { color: var(--muted); font-size: 12px; }
+.s-control {
+  flex: 1 1 320px;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.btn-group.s-group { width: 100%; max-width: 380px; }
+.btn-group.s-group label { height: 36px; font-size: 13px; }
+.field.s-field { width: 100%; max-width: 380px; }
+.s-note { margin: 0; max-width: 620px; color: var(--muted); font-size: 12px; }
+.s-notice {
+  padding: 10px 14px;
+  border-radius: 8px;
+  background: var(--deny-tint);
+  color: var(--deny);
+  font-weight: 600;
+}
+.s-btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.s-btn-row .btn { height: 32px; padding: 0 13px; font-size: 13px; }
+.s-status { color: var(--muted); font-size: 13px; }
+.s-actions { display: flex; align-items: center; gap: 12px; padding-top: 4px; }
+.s-actions .s-hint { flex: 1; color: var(--muted); font-size: 12px; }

@@ -33,7 +33,9 @@ use crate::adapters::primary::notification_actions::RawSignal;
 use crate::adapters::secondary::blocklist_store::BlocklistPaths;
 use crate::adapters::secondary::network_manager::NetworkError;
 use crate::adapters::secondary::sqlite::{Mode as SqliteMode, SqliteStore};
-use crate::application::ipc::{Envelope, Request, Response, SnapshotDto, encode_line, mode, scope};
+use crate::application::ipc::{
+    Envelope, Request, Response, SettingsUpdateDto, SnapshotDto, encode_line, mode, scope,
+};
 use crate::application::prompt_flow::{LaunchError, WindowLauncher};
 use crate::application::prompt_notify::{
     ActionKey, NotificationId, NotificationSpec, Notifier, NotifyError,
@@ -585,6 +587,102 @@ async fn agent_ipc_drives_snapshot_mode_and_rule_toggle() -> R {
         matches!(&profile, Response::Error { code, .. } if code == crate::application::ipc::code::NOT_FOUND),
         "{profile:?}"
     );
+
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_ipc_updates_settings_and_persists_them() -> R {
+    use crate::adapters::secondary::config_file::ConfigFile;
+    use crate::application::set_mode::{ModeSetting, ModeStore};
+    use crate::application::settings::{SettingsStore, ThemeSetting};
+
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+
+    let snapshot = ipc_snapshot(&mut peer, 1).await?;
+    assert_eq!(snapshot.settings.prompt_timeout_secs, 30);
+    assert_eq!(snapshot.settings.theme, "system");
+    assert_eq!(snapshot.settings.blocklist_refresh, "daily");
+
+    let reply = peer
+        .request(
+            2,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    geoip_database: Some("/home/u/Geo.mmdb".into()),
+                    splash: Some(false),
+                    theme: Some("light".into()),
+                    reduce_motion: Some(Some(true)),
+                    prompt_timeout_secs: Some(45),
+                    history_max_rows: Some(1_000),
+                    history_max_age_days: Some(7),
+                    blocklist_refresh: Some("weekly".into()),
+                },
+            },
+        )
+        .await?;
+    let Response::Settings(saved) = reply else {
+        return Err(format!("expected settings, got {reply:?}").into());
+    };
+    assert_eq!(saved.geoip_database.as_deref(), Some("/home/u/Geo.mmdb"));
+    assert!(!saved.splash);
+    assert_eq!(saved.theme, "light");
+    assert_eq!(saved.reduce_motion, Some(true));
+    assert_eq!(saved.prompt_timeout_secs, 45);
+    assert_eq!(saved.history_max_rows, 1_000);
+    assert_eq!(saved.history_max_age_days, 7);
+    assert_eq!(saved.blocklist_refresh, "weekly");
+
+    let snapshot = ipc_snapshot(&mut peer, 3).await?;
+    assert_eq!(snapshot.settings, saved);
+
+    // The agent is the single writer: the values are in config.toml and the
+    // prompting mode the agent already holds is untouched.
+    let file = ConfigFile::new(&h.config.config_path)?;
+    let stored = file.load_settings()?;
+    assert_eq!(stored.prompt_timeout_secs, 45);
+    assert_eq!(stored.theme, ThemeSetting::Light);
+    assert_eq!(stored.geoip_database.as_deref(), Some("/home/u/Geo.mmdb"));
+    assert_eq!(file.load()?.mode, ModeSetting::Alert);
+
+    // Clearing reduce_motion removes the key; out-of-range values are refused
+    // and leave the stored file alone.
+    let cleared = peer
+        .request(
+            4,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    reduce_motion: Some(None),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(
+        matches!(&cleared, Response::Settings(settings) if settings.reduce_motion.is_none()),
+        "{cleared:?}"
+    );
+    let refused = peer
+        .request(
+            5,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    prompt_timeout_secs: Some(0),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(
+        matches!(&refused, Response::Error { code, .. } if code == crate::application::ipc::code::INVALID),
+        "{refused:?}"
+    );
+    let stored = file.load_settings()?;
+    assert_eq!(stored.prompt_timeout_secs, 45);
+    assert_eq!(stored.reduce_motion, None);
 
     h.stop().await??;
     Ok(())

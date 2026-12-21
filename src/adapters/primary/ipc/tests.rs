@@ -21,14 +21,17 @@ use crate::adapters::secondary::agent_client::AgentClient;
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{
     BlocklistDto, BlocklistsDto, DeniedDto, DeniedListDto, Envelope, EventDto, ProfilesDto,
-    Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
+    Request, Response, RuleDto, RuleListDto, SettingsDto, SnapshotDto, code,
 };
 use crate::application::ipc_commands::{
     BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, DeniedCommands, Dispatcher,
     ModeCommands, ProfileCommands, ProfileEditor, ProfileListSource, ProfileNetworkAdmin,
-    PromptCommands, PromptViewSource, RuleCommands, RuleListSource, SnapshotSource, WindowCommands,
+    PromptCommands, PromptViewSource, RuleCommands, RuleListSource, SettingsCommands,
+    SnapshotSource, WindowCommands,
 };
 use crate::application::ipc_parse::WindowTarget;
+use crate::application::set_mode::ModeSetting;
+use crate::application::settings::{Settings, SettingsPatch};
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
 use crate::domain::prompt::{Decision, Mode, PromptId};
@@ -41,6 +44,7 @@ type R = Result<(), Box<dyn std::error::Error>>;
 struct Counters {
     answers: AtomicUsize,
     modes: AtomicUsize,
+    settings: AtomicUsize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -68,6 +72,25 @@ impl ModeCommands for Fake {
         _minutes: NonZeroU32,
     ) -> impl Future<Output = Result<(), CommandError>> + Send {
         ready(Err(CommandError::Unavailable("daemon offline".into())))
+    }
+
+    fn resume_filtering(&self) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Err(CommandError::Unavailable("daemon offline".into())))
+    }
+}
+
+impl SettingsCommands for Fake {
+    fn update_settings(
+        &self,
+        patch: SettingsPatch,
+    ) -> impl Future<Output = Result<SettingsDto, CommandError>> + Send {
+        self.0.settings.fetch_add(1, Ordering::SeqCst);
+        ready(
+            Settings::default()
+                .with_patch(&patch)
+                .map(|settings| settings.to_dto(ModeSetting::Alert, false))
+                .map_err(|error| CommandError::Failed(error.to_string())),
+        )
     }
 }
 
@@ -445,6 +468,78 @@ async fn invalid_dto_strings_yield_invalid_and_run_nothing() -> R {
     assert!(is_error(&peer.next_reply().await?, code::INVALID));
     assert_eq!(h.fake.0.answers.load(Ordering::SeqCst), 0);
     assert_eq!(h.fake.0.modes.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_snapshot_and_update_work_over_the_socket() -> R {
+    let h = start_default()?;
+    let mut peer = Peer::connect(&h).await?;
+    peer.send(r#"{"v":1,"id":1,"body":{"type":"snapshot"}}"#)
+        .await?;
+    match peer.next_reply().await?.body {
+        Response::Snapshot(snapshot) => {
+            assert_eq!(snapshot.settings.prompt_timeout_secs, 30);
+            assert_eq!(snapshot.settings.theme, "system");
+        }
+        other => return Err(format!("expected a snapshot, got {other:?}").into()),
+    }
+    peer.send(
+        r#"{"v":1,"id":2,"body":{"type":"update_settings","settings":{"prompt_timeout_secs":45,"theme":"light","reduce_motion":true}}}"#,
+    )
+    .await?;
+    match peer.next_reply().await?.body {
+        Response::Settings(settings) => {
+            assert_eq!(settings.prompt_timeout_secs, 45);
+            assert_eq!(settings.theme, "light");
+            assert_eq!(settings.reduce_motion, Some(true));
+        }
+        other => return Err(format!("expected settings, got {other:?}").into()),
+    }
+    assert_eq!(h.fake.0.settings.load(Ordering::SeqCst), 1);
+    for (id, body) in [
+        (
+            3,
+            r#"{"type":"update_settings","settings":{"prompt_timeout_secs":0}}"#,
+        ),
+        (
+            4,
+            r#"{"type":"update_settings","settings":{"theme":"sepia"}}"#,
+        ),
+        (
+            5,
+            r#"{"type":"update_settings","settings":{"history_max_rows":0}}"#,
+        ),
+        (6, r#"{"type":"update_settings","settings":{}}"#),
+        (
+            7,
+            r#"{"type":"update_settings","settings":{"blocklist_refresh":"often"}}"#,
+        ),
+    ] {
+        peer.send(&format!(r#"{{"v":1,"id":{id},"body":{body}}}"#))
+            .await?;
+        assert!(is_error(&peer.next_reply().await?, code::INVALID), "{body}");
+    }
+    // `mode` and `resume_filtering_at` are not update fields: the wire shape
+    // refuses them before the dispatcher runs.
+    for (id, body) in [
+        (
+            8,
+            r#"{"type":"update_settings","settings":{"mode":"alert"}}"#,
+        ),
+        (
+            9,
+            r#"{"type":"update_settings","settings":{"resume_filtering_at":1}}"#,
+        ),
+    ] {
+        peer.send(&format!(r#"{{"v":1,"id":{id},"body":{body}}}"#))
+            .await?;
+        assert!(
+            is_error(&peer.next_reply().await?, code::MALFORMED),
+            "{body}"
+        );
+    }
+    assert_eq!(h.fake.0.settings.load(Ordering::SeqCst), 1);
     Ok(())
 }
 

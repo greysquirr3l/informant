@@ -13,11 +13,12 @@ use thiserror::Error;
 use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{
     BlocklistsDto, DeniedListDto, ProfilesDto, Request, Response, RuleDto, RuleListDto,
-    SnapshotDto, code,
+    SettingsDto, SnapshotDto, code,
 };
 use crate::application::ipc_parse::{Command, WindowTarget};
 use crate::application::profiles::ProfileError;
 use crate::application::prompt_wire::prompt_view_to_dto;
+use crate::application::settings::SettingsPatch;
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
 use crate::domain::prompt::{Decision, Mode, PromptId, PromptView};
@@ -80,6 +81,18 @@ pub trait ModeCommands: Sync {
         &self,
         minutes: NonZeroU32,
     ) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Re-enable filtering now and clear any recorded resume time.
+    fn resume_filtering(&self) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Reads and updates the persisted settings file.
+pub trait SettingsCommands: Sync {
+    /// Apply `patch` to the stored settings, persist them and apply the live
+    /// ones (prompt timeout, history retention); returns the stored settings.
+    fn update_settings(
+        &self,
+        patch: SettingsPatch,
+    ) -> impl Future<Output = Result<SettingsDto, CommandError>> + Send;
 }
 
 /// Edits rules through the daemon link.
@@ -224,6 +237,7 @@ pub trait PromptViewSource: Sync {
 pub trait Commands:
     PromptCommands
     + ModeCommands
+    + SettingsCommands
     + RuleCommands
     + ProfileCommands
     + ProfileListSource
@@ -243,6 +257,7 @@ pub trait Commands:
 impl<T> Commands for T where
     T: PromptCommands
         + ModeCommands
+        + SettingsCommands
         + RuleCommands
         + ProfileCommands
         + ProfileListSource
@@ -299,6 +314,11 @@ impl<C: Commands> Dispatcher<C> {
             Command::Answer { id, decision } => self.commands.answer(id, decision).await,
             Command::SetMode(mode) => self.commands.set_mode(mode).await,
             Command::PauseFiltering(minutes) => self.commands.pause_filtering(minutes).await,
+            Command::ResumeFiltering => self.commands.resume_filtering().await,
+            Command::UpdateSettings(patch) => match self.commands.update_settings(patch).await {
+                Ok(settings) => return Response::Settings(settings),
+                Err(e) => Err(e),
+            },
             Command::ToggleRule { name, enabled } => self.commands.toggle(name, enabled).await,
             Command::SaveRule(rule) => self.commands.save(*rule).await,
             Command::DeleteRule(name) => self.commands.delete(name).await,

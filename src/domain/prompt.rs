@@ -240,6 +240,16 @@ impl PromptQueue {
         self.effective_timeout_nanos
     }
 
+    /// Replace the limits in force. The user timeout is re-clamped against the
+    /// daemon deadline, and resolved prompts beyond the new retention or count
+    /// caps are evicted now; open prompts keep their existing deadlines.
+    pub fn set_limits(&mut self, limits: PromptLimits, now_nanos: i64) {
+        let ceiling = DAEMON_DEADLINE_NANOS - SAFETY_MARGIN_NANOS;
+        self.effective_timeout_nanos = limits.user_timeout_nanos.min(ceiling);
+        self.limits = limits;
+        self.evict(now_nanos);
+    }
+
     /// Register a connection needing a decision. Identical requests (same
     /// [`CoalesceKey`]) while a prompt is open are merged and do not extend
     /// the deadline.

@@ -20,6 +20,9 @@ pub const ACTIVITY_CSS: &str = include_str!("../../../../assets/css/activity.css
 /// Stylesheet for the Control Center popover window.
 pub const CONTROL_CENTER_CSS: &str = include_str!("../../../../assets/css/control-center.css");
 
+/// Stylesheet for the settings window.
+pub const SETTINGS_CSS: &str = include_str!("../../../../assets/css/settings.css");
+
 fn compose(extra_css: &[&str], body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
     let motion = if reduce_motion { " reduce-motion" } else { "" };
     let mut extra = String::new();
@@ -62,6 +65,12 @@ pub fn control_center_document(body_html: &str, mode: ThemeMode, reduce_motion: 
         mode,
         reduce_motion,
     )
+}
+
+/// A full document for the settings window around `body_html`.
+#[must_use]
+pub fn settings_document(body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
+    compose(&[SETTINGS_CSS], body_html, mode, reduce_motion)
 }
 
 /// The gallery as a full document.

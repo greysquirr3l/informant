@@ -8,6 +8,8 @@ use gpui::Rgba;
 
 use super::assets::THEME_CSS;
 use super::tokens::{declarations, resolve, rule_block, strip_comments};
+use crate::adapters::secondary::config_file::{ConfigFile, default_path};
+use crate::application::settings::{Settings, SettingsStore, ThemeSetting};
 
 /// Which palette is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +40,29 @@ impl ThemeMode {
     }
 }
 
-/// Picks the palette without D-Bus: `INFORMANT_THEME` (`light` or `dark`) wins,
-/// then `GTK_THEME` (dark when it names a `:dark` variant or ends in `-dark`,
-/// light otherwise), and dark when neither is set.
+/// Reads the stored settings when the environment points at a config file.
+/// A missing, unreadable or malformed file leaves the environment in charge.
+fn configured_settings(lookup: &impl Fn(&str) -> Option<String>) -> Option<Settings> {
+    let path = default_path(|key| lookup(key))?;
+    ConfigFile::new(path).ok()?.load_settings().ok()
+}
+
+/// Picks the palette without D-Bus, reading the stored theme first.
 ///
-/// `lookup` is the environment accessor, so tests can pass a table.
+/// A stored `theme` (`light` or `dark`) wins; `system` or no config falls back
+/// to `INFORMANT_THEME` (`light` or `dark`), then `GTK_THEME` (dark when it
+/// names a `:dark` variant or ends in `-dark`, light otherwise), and dark
+/// when neither is set. `lookup` is the environment accessor, so tests can
+/// pass a table.
 #[must_use]
 pub fn detect_system(lookup: impl Fn(&str) -> Option<String>) -> ThemeMode {
+    if let Some(settings) = configured_settings(&lookup) {
+        match settings.theme {
+            ThemeSetting::Light => return ThemeMode::Light,
+            ThemeSetting::Dark => return ThemeMode::Dark,
+            ThemeSetting::System => {}
+        }
+    }
     if let Some(choice) = lookup("INFORMANT_THEME") {
         match choice.trim().to_ascii_lowercase().as_str() {
             "light" => return ThemeMode::Light,
@@ -62,13 +80,18 @@ pub fn detect_system(lookup: impl Fn(&str) -> Option<String>) -> ThemeMode {
     })
 }
 
-/// Picks the reduced-motion preference without a portal:
-/// `INFORMANT_REDUCE_MOTION` set to `1`, `true`, `on` or `yes` (trimmed,
-/// case-insensitive) turns motion off; any other value or unset leaves it on.
+/// Picks the reduced-motion preference without a portal.
 ///
-/// `lookup` is the environment accessor, so tests can pass a table.
+/// A stored `reduce_motion` wins; when the key is absent the environment
+/// decides: `INFORMANT_REDUCE_MOTION` set to `1`, `true`, `on` or `yes`
+/// (trimmed, case-insensitive) turns motion off; any other value or unset
+/// leaves it on. `lookup` is the environment accessor, so tests can pass a
+/// table.
 #[must_use]
 pub fn detect_reduced_motion(lookup: impl Fn(&str) -> Option<String>) -> bool {
+    if let Some(on) = configured_settings(&lookup).and_then(|settings| settings.reduce_motion) {
+        return on;
+    }
     lookup("INFORMANT_REDUCE_MOTION").is_some_and(|value| {
         matches!(
             value.trim().to_ascii_lowercase().as_str(),
@@ -294,6 +317,50 @@ mod tests {
         for (env, want) in cases {
             assert_eq!(detect_reduced_motion(table(env)), want, "env {env:?}");
         }
+    }
+
+    #[test]
+    fn config_wins_over_the_environment_and_system_falls_back() -> R {
+        use crate::application::settings::SettingsStore;
+        let tmp = tempfile::tempdir()?;
+        let file = ConfigFile::new(tmp.path().join("informant").join("config.toml"))?;
+        file.save_settings(&Settings {
+            theme: ThemeSetting::Light,
+            reduce_motion: Some(false),
+            ..Settings::default()
+        })?;
+        let base = tmp.path().to_string_lossy().into_owned();
+        let lookup = |key: &str| -> Option<String> {
+            match key {
+                "XDG_CONFIG_HOME" => Some(base.clone()),
+                "INFORMANT_THEME" => Some("dark".into()),
+                "INFORMANT_REDUCE_MOTION" => Some("1".into()),
+                _ => None,
+            }
+        };
+        assert_eq!(detect_system(lookup), ThemeMode::Light);
+        assert!(!detect_reduced_motion(lookup));
+
+        file.save_settings(&Settings {
+            theme: ThemeSetting::Dark,
+            reduce_motion: Some(true),
+            ..Settings::default()
+        })?;
+        let dark_lookup = |key: &str| -> Option<String> {
+            match key {
+                "XDG_CONFIG_HOME" => Some(base.clone()),
+                "INFORMANT_THEME" => Some("light".into()),
+                "INFORMANT_REDUCE_MOTION" => Some("0".into()),
+                _ => None,
+            }
+        };
+        assert_eq!(detect_system(dark_lookup), ThemeMode::Dark);
+        assert!(detect_reduced_motion(dark_lookup));
+
+        file.save_settings(&Settings::default())?;
+        assert_eq!(detect_system(lookup), ThemeMode::Dark);
+        assert!(detect_reduced_motion(lookup));
+        Ok(())
     }
 
     #[test]

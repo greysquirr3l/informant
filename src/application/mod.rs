@@ -37,5 +37,7 @@ pub mod rules_tidy;
 #[cfg(feature = "gui")]
 pub mod rules_view;
 pub mod set_mode;
+pub mod settings;
+pub mod settings_view;
 pub mod sync_config;
 pub mod tray_menu;

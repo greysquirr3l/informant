@@ -7,9 +7,12 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use crate::application::blocklist_manage::NewBlocklist;
-use crate::application::ipc::{OperatorDto, Request, RuleDto, mode, scope};
+use crate::application::ipc::{OperatorDto, Request, RuleDto, SettingsUpdateDto, mode, scope};
 use crate::application::profiles::parse_connection_id;
-use crate::domain::blocklist::SubscriptionName;
+use crate::application::settings::{
+    MAX_HISTORY_ROWS, MAX_PROMPT_TIMEOUT_SECS, SettingsPatch, ThemeSetting,
+};
+use crate::domain::blocklist::{Refresh, SubscriptionName};
 use crate::domain::profile::ProfileName;
 use crate::domain::prompt::{Decision, Mode, PromptId};
 use crate::domain::rule::{Operand, Operator, OperatorType, Rule, RuleScope};
@@ -95,6 +98,10 @@ pub enum Command {
     AddBlocklist(NewBlocklist),
     /// Pause filtering for this many minutes.
     PauseFiltering(NonZeroU32),
+    /// Re-enable filtering now.
+    ResumeFiltering,
+    /// Change persisted settings.
+    UpdateSettings(SettingsPatch),
     /// List the loaded rules.
     ListRules,
     /// List recently denied connections.
@@ -134,6 +141,65 @@ fn parse_mode(text: &str) -> Result<Mode, DomainError> {
         mode::DENY_ALL => Ok(Mode::DenyAll),
         _ => Err(invalid("mode", "unknown mode")),
     }
+}
+
+fn parse_settings_patch(dto: &SettingsUpdateDto) -> Result<SettingsPatch, DomainError> {
+    let theme = dto
+        .theme
+        .as_deref()
+        .map(|text| {
+            text.parse::<ThemeSetting>()
+                .map_err(|_| invalid("theme", "unknown theme"))
+        })
+        .transpose()?;
+    let blocklist_refresh = dto
+        .blocklist_refresh
+        .as_deref()
+        .map(|text| {
+            text.parse::<Refresh>()
+                .map_err(|_| invalid("blocklist_refresh", "unknown refresh cadence"))
+        })
+        .transpose()?;
+    if let Some(secs) = dto.prompt_timeout_secs
+        && !(1..=MAX_PROMPT_TIMEOUT_SECS).contains(&secs)
+    {
+        return Err(invalid(
+            "prompt_timeout_secs",
+            "must be between 1 and 110 seconds",
+        ));
+    }
+    if let Some(rows) = dto.history_max_rows
+        && (rows == 0 || rows > MAX_HISTORY_ROWS)
+    {
+        return Err(invalid(
+            "history_max_rows",
+            "must be between 1 and 9223372036854775807",
+        ));
+    }
+    if dto.history_max_age_days == Some(0) {
+        return Err(invalid("history_max_age_days", "must be at least 1 day"));
+    }
+    if dto
+        .geoip_database
+        .as_deref()
+        .is_some_and(|path| path.contains('\0'))
+    {
+        return Err(invalid("geoip.database", "must not contain a NUL byte"));
+    }
+    let patch = SettingsPatch {
+        geoip_database: dto.geoip_database.clone(),
+        splash: dto.splash,
+        theme,
+        reduce_motion: dto.reduce_motion,
+        prompt_timeout_secs: dto.prompt_timeout_secs,
+        history_max_rows: dto.history_max_rows,
+        history_max_age_days: dto.history_max_age_days,
+        blocklist_refresh,
+    };
+    if patch.is_empty() {
+        return Err(invalid("settings", "no settings to change"));
+    }
+    Ok(patch)
 }
 
 fn parse_subscription_name(text: &str) -> Result<SubscriptionName, DomainError> {
@@ -309,6 +375,10 @@ impl TryFrom<Request> for Command {
             Request::PauseFiltering { minutes } => Self::PauseFiltering(
                 NonZeroU32::new(minutes).ok_or_else(|| invalid("minutes", "must be at least 1"))?,
             ),
+            Request::ResumeFiltering(_) => Self::ResumeFiltering,
+            Request::UpdateSettings { settings } => {
+                Self::UpdateSettings(parse_settings_patch(&settings)?)
+            }
             Request::ListRules(_) => Self::ListRules,
             Request::RecentlyDenied(_) => Self::RecentlyDenied,
             Request::AllowDenied { id, duration } => Self::AllowDenied {

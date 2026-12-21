@@ -251,6 +251,43 @@ const fn prompt_window(
     Err(CliError::GuiDisabled("the prompt window"))
 }
 
+/// Open `informant settings`: fetch the snapshot from the agent and open the
+/// settings window.
+///
+/// # Errors
+/// [`CliError::GuiDisabled`] without the `gui` feature; with it, the same agent
+/// errors as `status`, [`CliError::Refused`] when the agent rejects the
+/// snapshot, and [`CliError::Window`] when the window cannot be opened.
+pub fn run_settings(socket: &Path) -> Result<(), CliError> {
+    debug!("settings window requested");
+    settings_window(socket)
+}
+
+#[cfg(feature = "gui")]
+fn settings_window(socket: &Path) -> Result<(), CliError> {
+    let mut client = connect(socket)?;
+    let snapshot = match client.request(&Request::snapshot())? {
+        Response::Snapshot(snapshot) => snapshot,
+        Response::Error { code, message } => return Err(CliError::Refused { code, message }),
+        _ => return Err(CliError::UnexpectedReply),
+    };
+    display::ensure_display().map_err(|error| CliError::Window {
+        what: "the settings window",
+        reason: error.to_string(),
+    })?;
+    crate::adapters::primary::gui::settings::run_settings(&snapshot, socket).map_err(|error| {
+        CliError::Window {
+            what: "the settings window",
+            reason: error.to_string(),
+        }
+    })
+}
+
+#[cfg(not(feature = "gui"))]
+const fn settings_window(_socket: &Path) -> Result<(), CliError> {
+    Err(CliError::GuiDisabled("the settings window"))
+}
+
 #[cfg(feature = "gui")]
 fn gallery() -> Result<(), CliError> {
     display::ensure_display().map_err(|error| CliError::Window {
@@ -290,6 +327,12 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
         Command::Prompt(args) => run_prompt(&args, &socket_or_default(socket)?),
         #[cfg(not(feature = "gui"))]
         Command::Prompt(args) => run_prompt(&args, Path::new("")),
+        // The settings window pre-fetches its snapshot so agent failures are
+        // CLI errors before a window opens.
+        #[cfg(feature = "gui")]
+        Command::Settings => run_settings(&socket_or_default(socket)?),
+        #[cfg(not(feature = "gui"))]
+        Command::Settings => run_settings(Path::new("")),
         Command::Status(args) => status(&socket_or_default(socket)?, &args, out),
         Command::Rules(RulesCommand::List(args)) => rules_list(socket, &args, out),
         Command::Rules(RulesCommand::Export(args)) => rules_export(&args, out),

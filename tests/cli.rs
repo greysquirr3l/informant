@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use assert_cmd::Command;
 use informant::application::ipc::{
-    CountsDto, Envelope, NoArgs, OperatorDto, Request, Response, RuleDto, RuleListDto, SnapshotDto,
-    encode_line,
+    CountsDto, Envelope, NoArgs, OperatorDto, Request, Response, RuleDto, RuleListDto, SettingsDto,
+    SnapshotDto, encode_line,
 };
 
 type R = Result<(), Box<dyn std::error::Error>>;
@@ -113,6 +113,7 @@ fn serve(
                     denied: 2,
                 },
                 rules: 7,
+                settings: SettingsDto::default(),
             }),
             Request::ListRules(_) => list_reply.clone(),
             _ => Response::Ok,

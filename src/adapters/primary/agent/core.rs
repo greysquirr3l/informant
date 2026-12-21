@@ -31,7 +31,7 @@ use crate::domain::search::DecidedBy;
 use crate::domain::value::Verdict;
 
 use super::clock::SystemClock;
-use super::history::EventIngress;
+use super::history::{EventIngress, RetentionPolicy};
 use super::profiles::AgentRuleLink;
 use super::state::{RecentDenied, event_dto};
 
@@ -176,6 +176,10 @@ where
     pub(crate) link: DaemonLinkAdapter,
     /// Mode and pause controller (implements `ModeCommands`).
     pub(crate) mode: Arc<ModeControllerOf>,
+    /// Persisted settings file; this agent is its only writer.
+    pub(crate) settings: ConfigFile,
+    /// History retention caps, shared with the history writer task.
+    pub(crate) retention: Arc<Mutex<RetentionPolicy>>,
     /// The shared current mode.
     pub(crate) cell: ModeCell,
     /// Prompt queue and notifications.

@@ -13,17 +13,19 @@ use crate::application::daemon_link::{ConfigAction, DaemonLink, LinkError};
 use crate::application::ingest_stats::{StatsSink, StatsSnapshot};
 use crate::application::ipc::{
     BlocklistsDto, CountsDto, DeniedDto, DeniedListDto, PendingDto, ProfilesDto, RuleDto,
-    SnapshotDto,
+    SettingsDto, SnapshotDto,
 };
 use crate::application::ipc_commands::{
     BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, DeniedCommands, ModeCommands,
     ProfileCommands, ProfileEditor, ProfileListSource, ProfileNetworkAdmin, PromptCommands,
-    PromptViewSource, RuleCommands, RuleListSource, SnapshotSource, WindowCommands,
+    PromptViewSource, RuleCommands, RuleListSource, SettingsCommands, SnapshotSource,
+    WindowCommands,
 };
 use crate::application::ipc_parse::WindowTarget;
 use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::{AlertLevel, AlertRecord, AlertSink};
 use crate::application::record_event::NewEvent;
+use crate::application::settings::{Settings, SettingsPatch, SettingsStore};
 use crate::application::sync_config::{ConfigSink, DaemonSnapshot, MAX_RULES};
 use crate::application::tray_menu::{ActionId, TrayCommands};
 use crate::domain::blocklist::SubscriptionName;
@@ -33,6 +35,7 @@ use crate::domain::rule::{Rule, RuleScope, build_rule};
 use crate::domain::value::{RuleDuration, RuleName, Verdict};
 
 use super::core::{AgentCore, AgentLauncher};
+use super::history::RetentionPolicy;
 use super::state::{connection_from_row, event_dto, lock};
 
 /// Most alerts kept for diagnostics; the oldest leaves on overflow.
@@ -145,6 +148,37 @@ where
         let result = self.inner.mode.pause_filtering(minutes).await;
         self.refresh_tray();
         result
+    }
+
+    async fn resume_filtering(&self) -> Result<(), CommandError> {
+        let result = self.inner.mode.resume_filtering().await;
+        self.refresh_tray();
+        result
+    }
+}
+
+impl<N, W> SettingsCommands for AgentCore<N, W>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    async fn update_settings(&self, patch: SettingsPatch) -> Result<SettingsDto, CommandError> {
+        let _guard = self.inner.mode.settings_lock().lock().await;
+        let failed = |error: &dyn std::fmt::Display| CommandError::Failed(error.to_string());
+        let current = self
+            .inner
+            .settings
+            .load_settings()
+            .map_err(|error| failed(&error))?;
+        let next = current.with_patch(&patch).map_err(|error| failed(&error))?;
+        self.inner
+            .settings
+            .save_settings(&next)
+            .map_err(|error| failed(&error))?;
+        self.inner.flow.set_limits(next.prompt_limits());
+        *lock(&self.inner.retention) = RetentionPolicy::from_settings(&next);
+        self.refresh_tray();
+        Ok(next.to_dto(self.inner.cell.get(), cfg!(feature = "geoip")))
     }
 }
 
@@ -379,6 +413,11 @@ where
         let stats = lock(&self.inner.stats).clone();
         let mode = self.inner.cell.get().as_str().to_owned();
         let daemon_online = self.inner.link.is_online();
+        let settings = self.inner.settings.load_settings().unwrap_or_else(|error| {
+            warn!(%error, "cannot read settings for snapshot; reporting defaults");
+            Settings::default()
+        });
+        let settings = settings.to_dto(self.inner.cell.get(), cfg!(feature = "geoip"));
         async move {
             let profile = self
                 .inner
@@ -394,6 +433,7 @@ where
                 pending,
                 counts: CountsDto::from(&stats),
                 rules: stats.rules,
+                settings,
             }
         }
     }

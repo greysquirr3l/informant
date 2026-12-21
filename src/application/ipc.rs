@@ -207,6 +207,13 @@ pub enum Request {
         /// Minutes, at least one.
         minutes: u32,
     },
+    /// Resume filtering now and clear the recorded pause time.
+    ResumeFiltering(NoArgs),
+    /// Change persisted settings; absent fields are left alone.
+    UpdateSettings {
+        /// The fields to change.
+        settings: SettingsUpdateDto,
+    },
     /// List every rule the daemon has loaded.
     ListRules(NoArgs),
     /// List recently denied connections, newest first.
@@ -286,6 +293,12 @@ impl Request {
         Self::PromptView { prompt_id }
     }
 
+    /// `ResumeFiltering`.
+    #[must_use]
+    pub const fn resume_filtering() -> Self {
+        Self::ResumeFiltering(NoArgs {})
+    }
+
     /// Whether repeating this request would change something. Only these are
     /// recorded for replay; reads always run fresh.
     #[must_use]
@@ -321,6 +334,8 @@ pub enum Response {
     Profiles(ProfilesDto),
     /// Reply to [`Request::RecentlyDenied`].
     RecentlyDenied(DeniedListDto),
+    /// Reply to [`Request::UpdateSettings`]: the settings as stored.
+    Settings(SettingsDto),
     /// A live event, pushed after [`Request::SubscribeEvents`].
     Event(EventDto),
     /// The subscriber fell behind and was dropped: reconnect and re-read state.
@@ -477,6 +492,102 @@ pub struct PromptViewDto {
     pub duration_options: Vec<DurationOptionDto>,
 }
 
+/// Persisted settings as the settings window reads them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsDto {
+    /// Current prompting mode.
+    pub mode: String,
+    /// Unix seconds at which paused filtering resumes, if paused.
+    pub resume_filtering_at: Option<i64>,
+    /// `[geoip] database`, if set.
+    pub geoip_database: Option<String>,
+    /// Whether this agent was built with the `geoip` feature.
+    pub geoip_enabled: bool,
+    /// Whether the monitor plays its start-up splash.
+    pub splash: bool,
+    /// `system`, `light` or `dark`.
+    pub theme: String,
+    /// Whether the splash or animations are muted; `None` follows the environment.
+    pub reduce_motion: Option<bool>,
+    /// Prompt answer timeout in seconds.
+    pub prompt_timeout_secs: u32,
+    /// Maximum rows kept in SQLite history.
+    pub history_max_rows: u64,
+    /// Maximum age of history rows in days.
+    pub history_max_age_days: u32,
+    /// Default cadence for new blocklist subscriptions.
+    pub blocklist_refresh: String,
+}
+
+impl Default for SettingsDto {
+    fn default() -> Self {
+        Self {
+            mode: "alert".into(),
+            resume_filtering_at: None,
+            geoip_database: None,
+            geoip_enabled: false,
+            splash: crate::application::settings::DEFAULT_SPLASH,
+            theme: "system".into(),
+            reduce_motion: None,
+            prompt_timeout_secs: crate::application::settings::DEFAULT_PROMPT_TIMEOUT_SECS,
+            history_max_rows: crate::application::settings::DEFAULT_HISTORY_MAX_ROWS,
+            history_max_age_days: crate::application::settings::DEFAULT_HISTORY_MAX_AGE_DAYS,
+            blocklist_refresh: crate::application::settings::DEFAULT_BLOCKLIST_REFRESH
+                .as_str()
+                .into(),
+        }
+    }
+}
+
+/// The fields of [`Request::UpdateSettings`]; absent fields are left alone.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsUpdateDto {
+    /// `[geoip] database`; blank clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geoip_database: Option<String>,
+    /// Show the start-up splash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splash: Option<bool>,
+    /// `system`, `light` or `dark`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    /// Reduced motion preference; `null` removes the key and returns the
+    /// choice to the environment.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub reduce_motion: Option<Option<bool>>,
+    /// Prompt answer timeout in seconds (1 to 110).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_timeout_secs: Option<u32>,
+    /// Maximum history rows (at least 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_max_rows: Option<u64>,
+    /// Maximum history age in days (at least 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_max_age_days: Option<u32>,
+    /// `hourly`, `daily` or `weekly`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocklist_refresh: Option<String>,
+}
+
+/// Distinguish an absent field (`None`, handled by `#[serde(default)]`) from
+/// an explicit `null` (`Some(None)`).
+#[expect(
+    clippy::option_option,
+    reason = "absent and explicit null mean different settings updates"
+)]
+fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<bool>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Option<bool> as serde::Deserialize>::deserialize(deserializer).map(Some)
+}
+
 /// Agent state for a window that just opened.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SnapshotDto {
@@ -496,6 +607,10 @@ pub struct SnapshotDto {
     /// that holder exists.
     #[serde(default)]
     pub rules: u64,
+    /// Persisted settings for the settings window. Defaulted so an older
+    /// agent's snapshot still parses.
+    #[serde(default)]
+    pub settings: SettingsDto,
 }
 
 /// One subscription in [`BlocklistsDto`].
@@ -700,6 +815,16 @@ mod tests {
             .is_command()
         );
         assert!(Request::PauseFiltering { minutes: 1 }.is_command());
+        assert!(Request::resume_filtering().is_command());
+        assert!(
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    splash: Some(false),
+                    ..SettingsUpdateDto::default()
+                }
+            }
+            .is_command()
+        );
         assert!(
             Request::SetBlocklistEnabled {
                 name: "x".into(),
@@ -782,6 +907,65 @@ mod tests {
         assert!(text.contains(r#""type":"rules""#), "{text}");
         let back: Envelope<Response> = serde_json::from_str(&text)?;
         assert_eq!(back, envelope);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_requests_and_reply_round_trip() -> R {
+        let update = Envelope::new(
+            4,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    geoip_database: Some("/home/u/Geo.mmdb".into()),
+                    splash: Some(false),
+                    theme: Some("light".into()),
+                    reduce_motion: Some(Some(true)),
+                    prompt_timeout_secs: Some(45),
+                    history_max_rows: Some(1_000),
+                    history_max_age_days: Some(7),
+                    blocklist_refresh: Some("weekly".into()),
+                },
+            },
+        );
+        let mut out = Vec::new();
+        encode_line(&update, &mut out)?;
+        let text = String::from_utf8(out.clone())?;
+        assert!(text.contains(r#""type":"update_settings""#), "{text}");
+        let back: Envelope<Request> = serde_json::from_slice(&out)?;
+        assert_eq!(back, update);
+        let clear = Envelope::new(
+            7,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    reduce_motion: Some(None),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        );
+        let mut out = Vec::new();
+        encode_line(&clear, &mut out)?;
+        let text = String::from_utf8(out.clone())?;
+        assert!(text.contains(r#""reduce_motion":null"#), "{text}");
+        let back: Envelope<Request> = serde_json::from_slice(&out)?;
+        assert_eq!(back, clear);
+        let resume = Envelope::new(5, Request::resume_filtering());
+        assert!(
+            String::from_utf8({
+                let mut out = Vec::new();
+                encode_line(&resume, &mut out)?;
+                out
+            })?
+            .contains(r#""type":"resume_filtering""#)
+        );
+        let settings = Envelope::new(6, Response::Settings(SettingsDto::default()));
+        let mut out = Vec::new();
+        encode_line(&settings, &mut out)?;
+        let back: Envelope<Response> = serde_json::from_slice(&out)?;
+        assert_eq!(back, settings);
+        // A stray field in the patch is refused at the wire boundary.
+        let bad =
+            r#"{"v":1,"id":1,"body":{"type":"update_settings","settings":{"mode":"deny-all"}}}"#;
+        assert!(serde_json::from_str::<Envelope<Request>>(bad).is_err());
         Ok(())
     }
 }
