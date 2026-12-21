@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use crate::application::connections_vm::{
     ConnectionsVm, FilterChipVm, InspectorVm, RuleRowVm, RulesStatusVm,
 };
+use crate::application::country_lookup::{CountryAvailability, CountryUnavailable};
 use crate::domain::search::GroupBy;
 use crate::domain::value::Verdict;
 
@@ -89,6 +90,8 @@ pub(super) struct ShellRender<'a> {
     pub editing_rule: Option<&'a str>,
     /// Text the inline editor starts from.
     pub editing_description: &'a str,
+    /// Whether Country grouping is available, with the reason it is not.
+    pub country: &'a CountryAvailability,
     /// Whether the SQLite history has an older page.
     pub history_more: bool,
     /// First load (shows the shimmer skeleton).
@@ -97,10 +100,21 @@ pub(super) struct ShellRender<'a> {
     pub note: Option<&'a str>,
 }
 
+/// Availability shown before the shell has opened the database: the feature
+/// decides; the live shell replaces it with the real status on first render.
+const fn initial_country() -> CountryAvailability {
+    if cfg!(feature = "geoip") {
+        CountryAvailability::Available
+    } else {
+        CountryAvailability::Disabled(CountryUnavailable::FeatureDisabled)
+    }
+}
+
 /// The page shown before the first snapshot, rules and history arrive.
 #[must_use]
 pub(super) fn initial_document(mode: ThemeMode, reduce_motion: bool) -> String {
     let vm = ConnectionsVm::default();
+    let country = initial_country();
     let view = ShellRender {
         tab: Tab::Connections,
         daemon: DaemonState::Offline,
@@ -110,6 +124,7 @@ pub(super) fn initial_document(mode: ThemeMode, reduce_motion: bool) -> String {
         inspector: None,
         editing_rule: None,
         editing_description: "",
+        country: &country,
         history_more: false,
         loading: true,
         note: None,
@@ -282,7 +297,7 @@ fn tools(out: &mut String, view: &ShellRender<'_>) {
          <button type=\"button\" id=\"search-clear\" class=\"clear\" aria-label=\"Clear search\">\u{00d7}</button>",
     );
     out.push_str("</search></form>");
-    group_by(out, view.vm.group_by);
+    group_by(out, view.vm.group_by, view.country);
     out.push_str("</div>");
 }
 
@@ -311,8 +326,9 @@ fn search_chips(out: &mut String, view: &ShellRender<'_>) {
     out.push_str("</div>");
 }
 
-fn group_by(out: &mut String, current: GroupBy) {
-    let geoip = cfg!(feature = "geoip");
+fn group_by(out: &mut String, current: GroupBy, country: &CountryAvailability) {
+    let geoip = country.is_available();
+    let explanation = country.explanation();
     out.push_str(
         "<div class=\"btn-group mon-groupby\" role=\"group\" aria-label=\"Group connections by\">",
     );
@@ -329,10 +345,9 @@ fn group_by(out: &mut String, current: GroupBy) {
         };
         let checked = if by == current { " checked" } else { "" };
         let input_disabled = if disabled { " disabled" } else { "" };
-        let title = if disabled {
-            " title=\"Country grouping needs the geoip feature\""
-        } else {
-            ""
+        let title = match (disabled, explanation.as_deref()) {
+            (true, Some(text)) => format!(" title=\"{}\"", escape(text)),
+            _ => String::new(),
         };
         let _ = write!(
             out,
@@ -608,6 +623,7 @@ mod tests {
     ) -> String {
         let vm = model.vm();
         let inspector = model.inspector_vm();
+        let country = initial_country();
         let view = ShellRender {
             tab: Tab::Connections,
             daemon: DaemonState::Live,
@@ -617,6 +633,7 @@ mod tests {
             inspector: inspector.as_ref(),
             editing_rule,
             editing_description,
+            country: &country,
             history_more: true,
             loading: false,
             note: None,
@@ -753,6 +770,7 @@ mod tests {
     #[test]
     fn document_honours_theme_and_reduced_motion() {
         let vm = ConnectionsVm::default();
+        let country = initial_country();
         let view = ShellRender {
             tab: Tab::Connections,
             daemon: DaemonState::Offline,
@@ -762,6 +780,7 @@ mod tests {
             inspector: None,
             editing_rule: None,
             editing_description: "",
+            country: &country,
             history_more: false,
             loading: true,
             note: None,
@@ -777,6 +796,7 @@ mod tests {
     #[test]
     fn placeholders_name_their_tasks() {
         let vm = ConnectionsVm::default();
+        let country = initial_country();
         for (tab, needle) in [(Tab::Rules, "T22"), (Tab::Profiles, "T23")] {
             let view = ShellRender {
                 tab,
@@ -787,6 +807,7 @@ mod tests {
                 inspector: None,
                 editing_rule: None,
                 editing_description: "",
+                country: &country,
                 history_more: false,
                 loading: false,
                 note: None,
@@ -804,11 +825,52 @@ mod tests {
             inspector: None,
             editing_rule: None,
             editing_description: "",
+            country: &country,
             history_more: false,
             loading: false,
             note: None,
         };
         assert!(body(&view).contains("<gpui-view name=\"blocklists\"></gpui-view>"));
+    }
+
+    #[test]
+    fn disabled_country_control_carries_its_reason() {
+        let vm = ConnectionsVm::default();
+        let country = CountryAvailability::Disabled(CountryUnavailable::NotConfigured);
+        let view = ShellRender {
+            tab: Tab::Connections,
+            daemon: DaemonState::Connected,
+            dropped_events: 0,
+            mode: crate::application::ipc::mode::ALERT,
+            vm: &vm,
+            inspector: None,
+            editing_rule: None,
+            editing_description: "",
+            country: &country,
+            history_more: false,
+            loading: false,
+            note: None,
+        };
+        let html = body(&view);
+        assert!(
+            html.contains("data-group=\"country\" data-disabled=\"true\""),
+            "{html}"
+        );
+        let explanation = CountryUnavailable::NotConfigured.explanation();
+        assert!(
+            html.contains(&format!("title=\"{}\"", escape(&explanation))),
+            "{html}"
+        );
+        let available = CountryAvailability::Available;
+        let available_view = ShellRender {
+            country: &available,
+            ..view
+        };
+        let html = body(&available_view);
+        assert!(
+            html.contains("data-group=\"country\" data-disabled=\"false\""),
+            "{html}"
+        );
     }
 
     #[test]

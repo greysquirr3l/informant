@@ -6,6 +6,7 @@ pub mod blocklist_rules;
 pub mod blocklist_store;
 pub mod config_file;
 pub mod daemon_link;
+pub mod geoip;
 pub mod notifier;
 pub mod sqlite;
 pub mod window_launcher;

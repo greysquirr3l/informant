@@ -15,6 +15,7 @@ use crate::application::connections_vm::{
     badge_tone, connection_from_event, count_label, decision_badge, destination_label,
     focus_from_token, inactive_reason_label, inspector_details, relative_time_label,
 };
+use crate::application::country_lookup::{Country, DynCountryLookup};
 use crate::application::ipc::EventDto;
 use crate::application::query_events::StoredEvent;
 use crate::domain::connection::EventRow;
@@ -42,6 +43,7 @@ pub struct ConnectionsModel {
     group_by: GroupBy,
     selected: Option<u64>,
     rules: RulesState,
+    country: Option<DynCountryLookup>,
     vm: Arc<ConnectionsVm>,
     dirty: bool,
     now_nanos: i64,
@@ -66,6 +68,7 @@ impl ConnectionsModel {
             group_by: GroupBy::App,
             selected: None,
             rules: RulesState::Loading,
+            country: None,
             vm: Arc::new(ConnectionsVm::default()),
             dirty: true,
             now_nanos: 0,
@@ -160,9 +163,33 @@ impl ConnectionsModel {
         self.finish_ingest(incoming)
     }
 
+    /// Attach the country lookup. Events already in the window without a
+    /// country are resolved once now; later events resolve when ingested.
+    pub fn set_country_lookup(&mut self, mut lookup: DynCountryLookup) {
+        for event in &mut self.events {
+            Self::fill_country(&mut lookup, event);
+        }
+        self.country = Some(lookup);
+        self.dirty = true;
+    }
+
+    fn fill_country(lookup: &mut DynCountryLookup, event: &mut ConnectionEvent) {
+        if event.facts.country.is_some() {
+            return;
+        }
+        if let Some(Country::Code(code)) = lookup.resolve(event.row.ip) {
+            event.facts.country = Some(code);
+        }
+    }
+
     fn finish_ingest(&mut self, mut incoming: Vec<ConnectionEvent>) -> usize {
         let added = incoming.len();
         if added > 0 {
+            if let Some(lookup) = self.country.as_mut() {
+                for event in &mut incoming {
+                    Self::fill_country(lookup, event);
+                }
+            }
             self.events.append(&mut incoming);
             // Newest first; seq breaks ties so the order never depends on arrival.
             self.events.sort_by(|a, b| {
@@ -858,6 +885,58 @@ mod tests {
         let first = model.row_vm(0).ok_or("row")?;
         assert_eq!(first.primary, "DE");
         assert!(first.focus.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn country_lookup_fills_facts_at_ingest_and_search_matches() -> R {
+        use std::net::Ipv4Addr;
+
+        use crate::application::country_lookup::{CountryDatabase, CountryLookup};
+
+        struct StaticDb;
+
+        impl CountryDatabase for StaticDb {
+            fn lookup_country(&self, ip: IpAddr) -> Option<[u8; 2]> {
+                (ip == IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))).then_some(*b"US")
+            }
+        }
+
+        let now = 10 * HOUR;
+        let mut model = ConnectionsModel::new();
+        let (public_row, mut public_facts, _) = row(
+            "/usr/bin/curl",
+            Some("example.com"),
+            "93.184.216.34",
+            443,
+            Verdict::Allow,
+            now - NANOS,
+        )?;
+        public_facts.country = None;
+        let (local_row, mut local_facts, _) = row(
+            "/usr/bin/curl",
+            None,
+            "10.0.0.5",
+            80,
+            Verdict::Deny,
+            now - 2 * NANOS,
+        )?;
+        local_facts.country = None;
+        model.ingest_parts(vec![
+            (public_row, public_facts, None),
+            (local_row, local_facts, None),
+        ]);
+        let database: Box<dyn CountryDatabase> = Box::new(StaticDb);
+        model.set_country_lookup(CountryLookup::new(database));
+        model.refresh(now, 0);
+        assert_eq!(
+            model.event(1).and_then(|event| event.facts.country),
+            Some(*b"US")
+        );
+        assert_eq!(model.event(2).and_then(|event| event.facts.country), None);
+        model.set_query(Query::parse("country:us"));
+        model.refresh(now, 0);
+        assert_eq!(model.vm().filtered_events, 1);
         Ok(())
     }
 

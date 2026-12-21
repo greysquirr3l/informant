@@ -22,10 +22,17 @@ pub enum ConfigWarning {
     UnknownMode(String),
 }
 
+#[derive(Deserialize, Serialize, Default)]
+struct GeoipIn {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    database: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 struct FileIn {
     mode: Option<String>,
     resume_filtering_at: Option<i64>,
+    geoip: Option<GeoipIn>,
 }
 
 #[derive(Serialize)]
@@ -33,6 +40,8 @@ struct FileOut {
     mode: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     resume_filtering_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    geoip: Option<GeoipIn>,
 }
 
 /// `$XDG_CONFIG_HOME/informant/config.toml`, else `$HOME/.config/informant/config.toml`.
@@ -81,17 +90,11 @@ impl ConfigFile {
         &self.path
     }
 
-    /// Load the settings together with any warnings about the content.
-    ///
-    /// # Errors
-    /// Fails on I/O errors, an oversize file, or invalid TOML. A missing file
-    /// is not an error.
-    pub fn load_checked(&self) -> Result<(AppConfig, Vec<ConfigWarning>), ConfigError> {
+    /// Read the settings file, or `None` when it does not exist yet.
+    fn read_in(&self) -> Result<Option<FileIn>, ConfigError> {
         let file = match File::open(&self.path) {
             Ok(f) => f,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                return Ok((AppConfig::default(), Vec::new()));
-            }
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io_err(&e)),
         };
         let mut bytes = Vec::new();
@@ -104,6 +107,35 @@ impl ConfigFile {
         let text = String::from_utf8(bytes).map_err(|e| ConfigError::Parse(e.to_string()))?;
         let parsed: FileIn =
             toml::from_str(&text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        Ok(Some(parsed))
+    }
+
+    /// The configured `GeoIP` database path (`[geoip] database`), if any.
+    ///
+    /// # Errors
+    /// Fails on I/O errors, an oversize file, or invalid TOML. A missing file
+    /// or a file without a `[geoip]` table yields `Ok(None)`.
+    pub fn geoip_database(&self) -> Result<Option<PathBuf>, ConfigError> {
+        let Some(parsed) = self.read_in()? else {
+            return Ok(None);
+        };
+        Ok(parsed
+            .geoip
+            .and_then(|geoip| geoip.database)
+            .map(|raw| raw.trim().to_owned())
+            .filter(|raw| !raw.is_empty())
+            .map(PathBuf::from))
+    }
+
+    /// Load the settings together with any warnings about the content.
+    ///
+    /// # Errors
+    /// Fails on I/O errors, an oversize file, or invalid TOML. A missing file
+    /// is not an error.
+    pub fn load_checked(&self) -> Result<(AppConfig, Vec<ConfigWarning>), ConfigError> {
+        let Some(parsed) = self.read_in()? else {
+            return Ok((AppConfig::default(), Vec::new()));
+        };
         let mut warnings = Vec::new();
         let mode = match parsed.mode.as_deref().map(str::parse::<ModeSetting>) {
             None => ModeSetting::Alert,
@@ -166,9 +198,15 @@ impl ModeStore for ConfigFile {
             .mode(0o700)
             .create(dir)
             .map_err(|e| io_err(&e))?;
+        let geoip = self
+            .read_in()
+            .ok()
+            .flatten()
+            .and_then(|parsed| parsed.geoip);
         let text = toml::to_string(&FileOut {
             mode: config.mode.as_str(),
             resume_filtering_at: config.resume_filtering_at,
+            geoip,
         })
         .map_err(|e| ConfigError::Parse(e.to_string()))?;
         let tmp = self.write_temp(dir, &text)?;
@@ -262,6 +300,33 @@ mod tests {
         fs::create_dir_all(tmp.path().join("informant"))?;
         fs::write(f.path(), "mode = = =")?;
         assert!(matches!(f.load(), Err(ConfigError::Parse(_))));
+        Ok(())
+    }
+
+    #[test]
+    fn geoip_database_is_read_and_preserved_on_save() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        fs::write(
+            f.path(),
+            "mode = \"alert\"\n[geoip]\ndatabase = \"/home/u/GeoLite2-Country.mmdb\"\n",
+        )?;
+        assert_eq!(
+            f.geoip_database()?,
+            Some(PathBuf::from("/home/u/GeoLite2-Country.mmdb"))
+        );
+        f.save(&AppConfig {
+            mode: ModeSetting::SilentDeny,
+            resume_filtering_at: None,
+        })?;
+        assert_eq!(
+            f.geoip_database()?,
+            Some(PathBuf::from("/home/u/GeoLite2-Country.mmdb"))
+        );
+        assert_eq!(f.load()?.mode, ModeSetting::SilentDeny);
+        fs::write(f.path(), "mode = \"alert\"\n[geoip]\ndatabase = \"  \"\n")?;
+        assert_eq!(f.geoip_database()?, None);
         Ok(())
     }
 

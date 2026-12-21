@@ -26,6 +26,9 @@ use super::live::{LiveBatch, LiveFeed, LiveSink};
 use crate::application::connections_model::ConnectionsModel;
 use crate::application::connections_vm::FilterKey;
 use crate::application::connections_vm::{rule_for_event, rule_to_dto};
+use crate::application::country_lookup::{
+    CountryAvailability, CountryLookup, DynCountryLookup, country_query_disabled,
+};
 use crate::application::ipc::{Request, SnapshotDto};
 use crate::application::query_events::Cursor;
 use crate::domain::rule::Rule;
@@ -63,6 +66,7 @@ pub(super) struct ShellState {
     reduce_motion: bool,
     tab: Tab,
     daemon: DaemonState,
+    country: CountryAvailability,
     dropped_events: u64,
     agent_mode: String,
     loading: bool,
@@ -95,7 +99,14 @@ impl ShellState {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let model = cx.new(|_| ConnectionsModel::new());
+        let (country, lookup) = load_country();
+        let model = cx.new(|_| {
+            let mut model = ConnectionsModel::new();
+            if let Some(lookup) = lookup {
+                model.set_country_lookup(lookup);
+            }
+            model
+        });
         let weak = cx.weak_entity();
         let list = cx.new(|cx| ConnectionsList::new(model.clone(), weak, theme, cx));
         let mut state = Self {
@@ -109,6 +120,7 @@ impl ShellState {
             reduce_motion,
             tab: Tab::Connections,
             daemon: DaemonState::Offline,
+            country,
             dropped_events: 0,
             agent_mode: crate::application::ipc::mode::ALERT.to_owned(),
             loading: true,
@@ -150,6 +162,9 @@ impl ShellState {
             reduce_motion,
             tab: Tab::Connections,
             daemon: DaemonState::Live,
+            country: CountryAvailability::Disabled(
+                crate::application::country_lookup::CountryUnavailable::FeatureDisabled,
+            ),
             dropped_events: 0,
             agent_mode: crate::application::ipc::mode::ALERT.to_owned(),
             loading: false,
@@ -361,6 +376,7 @@ impl ShellState {
             inspector: inspector.as_ref(),
             editing_rule,
             editing_description,
+            country: &self.country,
             history_more: self.history_more,
             loading: self.loading,
             note: self.note.as_deref(),
@@ -423,13 +439,18 @@ impl ShellState {
         self.blocklists = Some(view);
     }
 
-    fn apply_search(&self, text: &str, cx: &mut Context<'_, Self>) {
+    fn apply_search(&mut self, text: &str, cx: &mut Context<'_, Self>) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
         }
-        let mut query = self.model.read(cx).query().clone();
         let extra = Query::parse(trimmed);
+        if let Some(explanation) = country_query_disabled(&extra, &self.country) {
+            self.note = Some(explanation);
+            self.render_page(cx);
+            return;
+        }
+        let mut query = self.model.read(cx).query().clone();
         query.tokens.extend(extra.tokens);
         self.model.update(cx, |model, _| model.set_query(query));
         self.sync_model(cx);
@@ -451,8 +472,10 @@ impl ShellState {
         self.sync_model(cx);
     }
 
-    fn set_group_by(&self, by: GroupBy, cx: &mut Context<'_, Self>) {
-        if by == GroupBy::Country && !cfg!(feature = "geoip") {
+    fn set_group_by(&mut self, by: GroupBy, cx: &mut Context<'_, Self>) {
+        if by == GroupBy::Country && !self.country.is_available() {
+            self.note = self.country.explanation();
+            self.render_page(cx);
             return;
         }
         self.model.update(cx, |model, _| model.set_group_by(by));
@@ -644,6 +667,21 @@ impl ShellState {
                 self.note = Some(format!("could not build the rule: {error}"));
                 self.render_page(cx);
             }
+        }
+    }
+}
+
+/// Open the configured country database; any failure becomes the explanation
+/// the Country controls and the `country:` search show instead.
+fn load_country() -> (CountryAvailability, Option<DynCountryLookup>) {
+    match crate::adapters::secondary::geoip::open_configured(|key| std::env::var(key).ok()) {
+        Ok(database) => (
+            CountryAvailability::Available,
+            Some(CountryLookup::new(database)),
+        ),
+        Err(reason) => {
+            tracing::debug!(%reason, "country lookup disabled");
+            (CountryAvailability::Disabled(reason), None)
         }
     }
 }

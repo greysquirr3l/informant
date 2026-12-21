@@ -11,7 +11,7 @@ publish = false
 default = ["gui", "tray"]
 gui = ["dep:sparklemotion", "dep:gpui", "dep:gpui_platform"]
 tray = ["dep:ksni"]
-geoip = []
+geoip = ["dep:maxminddb"]
 
 [dependencies]
 anyhow = "1"
@@ -36,8 +36,7 @@ sparklemotion = { path = "/home/ncampbell/Projects/rust/sparklemotion/crates/spa
 gpui = { package = "gpui-pre", version = "=0.3.15", optional = true }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.15", features = ["font-kit", "wayland"], optional = true }
 ksni = { version = "0.3.9", default-features = false, features = ["tokio"], optional = true }
-# Added by later tasks (optional, behind features):
-# maxminddb = ...
+maxminddb = { version = "0.34.0", optional = true }
 
 [dev-dependencies]
 criterion = "0.5"
