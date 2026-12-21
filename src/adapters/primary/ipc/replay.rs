@@ -9,7 +9,7 @@ use crate::application::ipc::{Request, Response};
 pub(super) const REPLAY_CAPACITY: usize = 256;
 
 /// What a lookup found.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub(super) enum Lookup<'a> {
     /// Never seen (or already evicted): run it.
     Fresh,

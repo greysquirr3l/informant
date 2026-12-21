@@ -25,6 +25,10 @@ pub enum Control {
     Pause,
     /// `GeoIP` database path.
     GeoipDatabase,
+    /// Map home latitude (`[map] home_lat`).
+    MapHomeLat,
+    /// Map home longitude (`[map] home_lon`).
+    MapHomeLon,
     /// Start-up splash toggle.
     Splash,
     /// Theme choice.
@@ -49,10 +53,12 @@ pub enum Control {
 
 impl Control {
     /// Every control, in page order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::Mode,
         Self::Pause,
         Self::GeoipDatabase,
+        Self::MapHomeLat,
+        Self::MapHomeLon,
         Self::Splash,
         Self::Theme,
         Self::ReduceMotion,
@@ -72,6 +78,8 @@ impl Control {
             Self::Mode => "mode",
             Self::Pause => "resume_filtering_at",
             Self::GeoipDatabase => "geoip.database",
+            Self::MapHomeLat => "map.home_lat",
+            Self::MapHomeLon => "map.home_lon",
             Self::Splash => "splash",
             Self::Theme => "theme",
             Self::ReduceMotion => "reduce_motion",
@@ -91,6 +99,10 @@ impl Control {
 pub struct SettingsFields {
     /// `GeoIP` database path; blank clears the key.
     pub geoip_database: String,
+    /// Map home latitude in degrees; blank clears the home pin.
+    pub map_home_lat: String,
+    /// Map home longitude in degrees; blank clears the home pin.
+    pub map_home_lon: String,
     /// Prompt timeout in seconds.
     pub prompt_timeout_secs: String,
     /// History row cap.
@@ -105,6 +117,12 @@ impl SettingsFields {
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
             geoip_database: settings.geoip_database.clone().unwrap_or_default(),
+            map_home_lat: settings
+                .map_home_lat
+                .map_or_else(String::new, |value| value.to_string()),
+            map_home_lon: settings
+                .map_home_lon
+                .map_or_else(String::new, |value| value.to_string()),
             prompt_timeout_secs: settings.prompt_timeout_secs.to_string(),
             history_max_rows: settings.history_max_rows.to_string(),
             history_max_age_days: settings.history_max_age_days.to_string(),
@@ -120,6 +138,8 @@ impl SettingsFields {
     pub fn to_patch(&self) -> Result<SettingsPatch, String> {
         Ok(SettingsPatch {
             geoip_database: Some(self.geoip_database.clone()),
+            map_home_lat: Some(parse_coordinate("Map home latitude", &self.map_home_lat)?),
+            map_home_lon: Some(parse_coordinate("Map home longitude", &self.map_home_lon)?),
             prompt_timeout_secs: Some(parse_number("Prompt timeout", &self.prompt_timeout_secs)?),
             history_max_rows: Some(parse_number("History row limit", &self.history_max_rows)?),
             history_max_age_days: Some(parse_number(
@@ -137,6 +157,17 @@ fn parse_number<T: std::str::FromStr>(label: &str, text: &str) -> Result<T, Stri
         .map_err(|_| format!("{label} must be a whole number"))
 }
 
+fn parse_coordinate(label: &str, text: &str) -> Result<Option<f64>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    trimmed
+        .parse::<f64>()
+        .map(Some)
+        .map_err(|_| format!("{label} must be a number in degrees"))
+}
+
 /// Parse a snapshot's settings into the domain model. A newer agent may send
 /// spellings this build does not know; they fall back to the defaults so the
 /// window still opens.
@@ -152,6 +183,12 @@ pub fn settings_from_dto(dto: &SettingsDto) -> Settings {
             .map(str::trim)
             .filter(|path| !path.is_empty())
             .map(str::to_owned),
+        map_home_lat: dto
+            .map_home_lat
+            .filter(|value| value.is_finite() && (-90.0..=90.0).contains(value)),
+        map_home_lon: dto
+            .map_home_lon
+            .filter(|value| value.is_finite() && (-180.0..=180.0).contains(value)),
         splash: dto.splash,
         theme: dto.theme.parse::<ThemeSetting>().unwrap_or(defaults.theme),
         reduce_motion: dto.reduce_motion,
@@ -210,6 +247,8 @@ mod tests {
             mode: ModeSetting::SilentDeny,
             resume_filtering_at: Some(1_700_000_000),
             geoip_database: Some("/home/u/GeoLite2-Country.mmdb".into()),
+            map_home_lat: Some(52.5),
+            map_home_lon: Some(13.5),
             splash: false,
             theme: ThemeSetting::Light,
             reduce_motion: Some(true),
@@ -275,6 +314,8 @@ mod tests {
     fn form_fields_prefill_and_parse_into_a_patch() -> R {
         let settings = Settings {
             geoip_database: Some("/x/mmdb".into()),
+            map_home_lat: Some(52.5),
+            map_home_lon: Some(13.5),
             prompt_timeout_secs: 45,
             history_max_rows: 1_000,
             history_max_age_days: 7,
@@ -282,6 +323,8 @@ mod tests {
         };
         let fields = SettingsFields::from_settings(&settings);
         assert_eq!(fields.geoip_database, "/x/mmdb");
+        assert_eq!(fields.map_home_lat, "52.5");
+        assert_eq!(fields.map_home_lon, "13.5");
         assert_eq!(fields.prompt_timeout_secs, "45");
         assert_eq!(fields.history_max_rows, "1000");
         assert_eq!(fields.history_max_age_days, "7");
@@ -291,15 +334,30 @@ mod tests {
         assert_eq!(next.history_max_rows, 1_000);
         assert_eq!(next.history_max_age_days, 7);
         assert_eq!(next.geoip_database.as_deref(), Some("/x/mmdb"));
+        assert_eq!(next.map_home_lat, Some(52.5));
+        assert_eq!(next.map_home_lon, Some(13.5));
 
         let mut bad = fields.clone();
         bad.prompt_timeout_secs = "soon".into();
         let err = bad.to_patch().err().ok_or("accepted a bad number")?;
         assert!(err.contains("Prompt timeout"), "{err}");
-        let mut blank = fields;
+        let mut blank = fields.clone();
         blank.geoip_database = "  ".into();
         let cleared = settings.with_patch(&blank.to_patch()?)?;
         assert_eq!(cleared.geoip_database, None);
+        let mut clear_map = fields;
+        clear_map.map_home_lat.clear();
+        clear_map.map_home_lon.clear();
+        let cleared_map = settings.with_patch(&clear_map.to_patch()?)?;
+        assert_eq!(cleared_map.map_home_lat, None);
+        assert_eq!(cleared_map.map_home_lon, None);
+        let mut bad_coord = clear_map;
+        bad_coord.map_home_lat = "north".into();
+        let err = bad_coord
+            .to_patch()
+            .err()
+            .ok_or("accepted a bad coordinate")?;
+        assert!(err.contains("Map home latitude"), "{err}");
         Ok(())
     }
 
@@ -310,6 +368,8 @@ mod tests {
             resume_filtering_at: Some(42),
             geoip_database: Some(" /x/mmdb ".into()),
             geoip_enabled: true,
+            map_home_lat: Some(52.5),
+            map_home_lon: Some(250.0),
             splash: false,
             theme: "sepia".into(),
             reduce_motion: Some(true),
@@ -325,6 +385,11 @@ mod tests {
         assert_eq!(settings.mode, ModeSetting::SilentDeny);
         assert_eq!(settings.resume_filtering_at, Some(42));
         assert_eq!(settings.geoip_database.as_deref(), Some("/x/mmdb"));
+        assert_eq!(settings.map_home_lat, Some(52.5));
+        assert_eq!(
+            settings.map_home_lon, None,
+            "out-of-range longitude is dropped"
+        );
         assert!(!settings.splash);
         assert_eq!(settings.theme, ThemeSetting::System);
         assert_eq!(settings.reduce_motion, Some(true));

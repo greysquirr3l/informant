@@ -665,6 +665,8 @@ async fn agent_ipc_updates_settings_and_persists_them() -> R {
             Request::UpdateSettings {
                 settings: SettingsUpdateDto {
                     geoip_database: Some("/home/u/Geo.mmdb".into()),
+                    map_home_lat: None,
+                    map_home_lon: None,
                     splash: Some(false),
                     theme: Some("light".into()),
                     reduce_motion: Some(Some(true)),

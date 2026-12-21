@@ -92,7 +92,7 @@ impl FromStr for ThemeSetting {
 }
 
 /// Every persisted setting.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     /// The prompting mode.
     pub mode: ModeSetting,
@@ -100,6 +100,10 @@ pub struct Settings {
     pub resume_filtering_at: Option<i64>,
     /// Local `MaxMind` country database path (`[geoip] database`).
     pub geoip_database: Option<String>,
+    /// Manual map home latitude in degrees (`[map] home_lat`), set with longitude.
+    pub map_home_lat: Option<f64>,
+    /// Manual map home longitude in degrees (`[map] home_lon`), set with latitude.
+    pub map_home_lon: Option<f64>,
     /// Whether the monitor plays its start-up splash (T19).
     pub splash: bool,
     /// Theme choice; `system` falls back to the environment.
@@ -128,6 +132,8 @@ impl Default for Settings {
             mode: ModeSetting::default(),
             resume_filtering_at: None,
             geoip_database: None,
+            map_home_lat: None,
+            map_home_lon: None,
             splash: DEFAULT_SPLASH,
             theme: ThemeSetting::default(),
             reduce_motion: None,
@@ -196,6 +202,33 @@ impl Settings {
                 reason: "must not contain a NUL byte",
             });
         }
+        if self.map_home_lat.is_some() != self.map_home_lon.is_some() {
+            let field = if self.map_home_lat.is_some() {
+                "map.home_lat"
+            } else {
+                "map.home_lon"
+            };
+            return Err(SettingsError::Invalid {
+                field,
+                reason: "must be set together with the other map home coordinate",
+            });
+        }
+        if let Some(lat) = self.map_home_lat
+            && !(lat.is_finite() && (-90.0..=90.0).contains(&lat))
+        {
+            return Err(SettingsError::Invalid {
+                field: "map.home_lat",
+                reason: "must be between -90 and 90 degrees",
+            });
+        }
+        if let Some(lon) = self.map_home_lon
+            && !(lon.is_finite() && (-180.0..=180.0).contains(&lon))
+        {
+            return Err(SettingsError::Invalid {
+                field: "map.home_lon",
+                reason: "must be between -180 and 180 degrees",
+            });
+        }
         let mut seen = [false; SoundEvent::ALL.len()];
         for event in &self.sound_events {
             let slot = SoundEvent::ALL
@@ -218,6 +251,7 @@ impl Settings {
                 });
             }
         }
+
         Ok(())
     }
 
@@ -230,6 +264,12 @@ impl Settings {
         if let Some(raw) = &patch.geoip_database {
             let trimmed = raw.trim();
             next.geoip_database = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        }
+        if let Some(lat) = patch.map_home_lat {
+            next.map_home_lat = lat;
+        }
+        if let Some(lon) = patch.map_home_lon {
+            next.map_home_lon = lon;
         }
         if let Some(splash) = patch.splash {
             next.splash = splash;
@@ -291,6 +331,8 @@ impl Settings {
             resume_filtering_at: self.resume_filtering_at,
             geoip_database: self.geoip_database.clone(),
             geoip_enabled,
+            map_home_lat: self.map_home_lat,
+            map_home_lon: self.map_home_lon,
             splash: self.splash,
             theme: self.theme.as_str().to_owned(),
             reduce_motion: self.reduce_motion,
@@ -314,10 +356,14 @@ impl Settings {
 /// `mode` and `resume_filtering_at` are deliberately absent: they have their
 /// own commands (`SetMode`, `PauseFiltering`, `ResumeFiltering`) so the running
 /// mode and the persisted file change together. `None` means "leave alone".
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SettingsPatch {
     /// `[geoip] database`; an empty or blank string clears it.
     pub geoip_database: Option<String>,
+    /// `[map] home_lat`; `Some(None)` clears the home pin.
+    pub map_home_lat: Option<Option<f64>>,
+    /// `[map] home_lon`; `Some(None)` clears the home pin.
+    pub map_home_lon: Option<Option<f64>>,
     /// Whether to show the splash.
     pub splash: Option<bool>,
     /// Theme choice.
@@ -346,6 +392,8 @@ impl SettingsPatch {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.geoip_database.is_none()
+            && self.map_home_lat.is_none()
+            && self.map_home_lon.is_none()
             && self.splash.is_none()
             && self.theme.is_none()
             && self.reduce_motion.is_none()
@@ -395,6 +443,8 @@ mod tests {
         assert_eq!(settings.mode, ModeSetting::Alert);
         assert_eq!(settings.resume_filtering_at, None);
         assert_eq!(settings.geoip_database, None);
+        assert_eq!(settings.map_home_lat, None);
+        assert_eq!(settings.map_home_lon, None);
         assert!(settings.splash);
         assert_eq!(settings.theme, ThemeSetting::System);
         assert_eq!(settings.reduce_motion, None);
@@ -436,6 +486,8 @@ mod tests {
     fn patch_changes_every_field_and_clears_geoip_on_blank() -> R {
         let patch = SettingsPatch {
             geoip_database: Some("  /home/u/Geo.mmdb  ".into()),
+            map_home_lat: Some(Some(52.5)),
+            map_home_lon: Some(Some(13.5)),
             splash: Some(false),
             theme: Some(ThemeSetting::Light),
             reduce_motion: Some(Some(true)),
@@ -449,6 +501,8 @@ mod tests {
         };
         let next = Settings::default().with_patch(&patch)?;
         assert_eq!(next.geoip_database.as_deref(), Some("/home/u/Geo.mmdb"));
+        assert_eq!(next.map_home_lat, Some(52.5));
+        assert_eq!(next.map_home_lon, Some(13.5));
         assert!(!next.splash);
         assert_eq!(next.theme, ThemeSetting::Light);
         assert_eq!(next.reduce_motion, Some(true));
@@ -464,10 +518,14 @@ mod tests {
         assert_eq!(next.sound_tone, SoundTone::Blip);
         let cleared = next.with_patch(&SettingsPatch {
             geoip_database: Some("   ".into()),
+            map_home_lat: Some(None),
+            map_home_lon: Some(None),
             reduce_motion: Some(None),
             ..SettingsPatch::default()
         })?;
         assert_eq!(cleared.geoip_database, None);
+        assert_eq!(cleared.map_home_lat, None);
+        assert_eq!(cleared.map_home_lon, None);
         assert_eq!(cleared.reduce_motion, None);
         Ok(())
     }
@@ -528,6 +586,44 @@ mod tests {
                 reason: "must not repeat an event"
             })
         );
+        for bad in [
+            Settings {
+                map_home_lat: Some(90.1),
+                map_home_lon: Some(0.0),
+                ..Settings::default()
+            },
+            Settings {
+                map_home_lat: Some(0.0),
+                map_home_lon: Some(-180.1),
+                ..Settings::default()
+            },
+            Settings {
+                map_home_lat: Some(f64::NAN),
+                map_home_lon: Some(0.0),
+                ..Settings::default()
+            },
+            Settings {
+                map_home_lat: Some(10.0),
+                map_home_lon: None,
+                ..Settings::default()
+            },
+            Settings {
+                map_home_lat: None,
+                map_home_lon: Some(10.0),
+                ..Settings::default()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+        assert!(
+            Settings {
+                map_home_lat: Some(-90.0),
+                map_home_lon: Some(180.0),
+                ..Settings::default()
+            }
+            .validate()
+            .is_ok()
+        );
     }
 
     #[test]
@@ -547,6 +643,8 @@ mod tests {
         let settings = Settings {
             resume_filtering_at: Some(42),
             geoip_database: Some("/x/mmdb".into()),
+            map_home_lat: Some(52.5),
+            map_home_lon: Some(13.5),
             splash: false,
             theme: ThemeSetting::Dark,
             reduce_motion: Some(true),
@@ -563,6 +661,8 @@ mod tests {
         assert_eq!(dto.mode, "deny-all");
         assert_eq!(dto.resume_filtering_at, Some(42));
         assert_eq!(dto.geoip_database.as_deref(), Some("/x/mmdb"));
+        assert_eq!(dto.map_home_lat, Some(52.5));
+        assert_eq!(dto.map_home_lon, Some(13.5));
         assert!(!dto.geoip_enabled);
         assert!(!dto.splash);
         assert_eq!(dto.theme, "dark");

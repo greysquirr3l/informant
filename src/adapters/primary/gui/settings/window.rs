@@ -91,6 +91,8 @@ fn appearance(settings: &Settings) -> (ThemeMode, bool) {
 fn patch_to_dto(patch: &SettingsPatch) -> SettingsUpdateDto {
     SettingsUpdateDto {
         geoip_database: patch.geoip_database.clone(),
+        map_home_lat: patch.map_home_lat,
+        map_home_lon: patch.map_home_lon,
         splash: patch.splash,
         theme: patch.theme.map(|theme| theme.as_str().to_owned()),
         reduce_motion: patch.reduce_motion,
@@ -251,6 +253,8 @@ fn form_handler(
         };
         let fields = SettingsFields {
             geoip_database: value("geoip_database"),
+            map_home_lat: value("map_home_lat"),
+            map_home_lon: value("map_home_lon"),
             prompt_timeout_secs: value("prompt_timeout_secs"),
             history_max_rows: value("history_max_rows"),
             history_max_age_days: value("history_max_age_days"),

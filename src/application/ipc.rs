@@ -96,7 +96,7 @@ pub struct IdOnly {
 }
 
 /// What a window asks of the agent.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     /// Current state in one reply.
@@ -318,7 +318,7 @@ impl Request {
 }
 
 /// What the agent sends back.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Response {
     /// The command was accepted.
@@ -494,7 +494,7 @@ pub struct PromptViewDto {
 }
 
 /// Persisted settings as the settings window reads them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsDto {
     /// Current prompting mode.
@@ -505,6 +505,12 @@ pub struct SettingsDto {
     pub geoip_database: Option<String>,
     /// Whether this agent was built with the `geoip` feature.
     pub geoip_enabled: bool,
+    /// `[map] home_lat` in degrees, if set.
+    #[serde(default)]
+    pub map_home_lat: Option<f64>,
+    /// `[map] home_lon` in degrees, if set.
+    #[serde(default)]
+    pub map_home_lon: Option<f64>,
     /// Whether the monitor plays its start-up splash.
     pub splash: bool,
     /// `system`, `light` or `dark`.
@@ -534,6 +540,8 @@ impl Default for SettingsDto {
             resume_filtering_at: None,
             geoip_database: None,
             geoip_enabled: false,
+            map_home_lat: None,
+            map_home_lon: None,
             splash: crate::application::settings::DEFAULT_SPLASH,
             theme: "system".into(),
             reduce_motion: None,
@@ -556,12 +564,26 @@ impl Default for SettingsDto {
 }
 
 /// The fields of [`Request::UpdateSettings`]; absent fields are left alone.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SettingsUpdateDto {
     /// `[geoip] database`; blank clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geoip_database: Option<String>,
+    /// `[map] home_lat` in degrees; `null` clears the home pin.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub map_home_lat: Option<Option<f64>>,
+    /// `[map] home_lon` in degrees; `null` clears the home pin.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub map_home_lon: Option<Option<f64>>,
     /// Show the start-up splash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub splash: Option<bool>,
@@ -605,15 +627,16 @@ pub struct SettingsUpdateDto {
     clippy::option_option,
     reason = "absent and explicit null mean different settings updates"
 )]
-fn deserialize_double_option<'de, D>(deserializer: D) -> Result<Option<Option<bool>>, D::Error>
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
 {
-    <Option<bool> as serde::Deserialize>::deserialize(deserializer).map(Some)
+    <Option<T> as serde::Deserialize>::deserialize(deserializer).map(Some)
 }
 
 /// Agent state for a window that just opened.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SnapshotDto {
     /// Current mode string.
     pub mode: String,
@@ -963,6 +986,8 @@ mod tests {
             Request::UpdateSettings {
                 settings: SettingsUpdateDto {
                     geoip_database: Some("/home/u/Geo.mmdb".into()),
+                    map_home_lat: Some(Some(52.5)),
+                    map_home_lon: Some(Some(13.5)),
                     splash: Some(false),
                     theme: Some("light".into()),
                     reduce_motion: Some(Some(true)),
@@ -997,6 +1022,21 @@ mod tests {
         assert!(text.contains(r#""reduce_motion":null"#), "{text}");
         let back: Envelope<Request> = serde_json::from_slice(&out)?;
         assert_eq!(back, clear);
+        let clear_home = Envelope::new(
+            8,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    map_home_lat: Some(None),
+                    map_home_lon: Some(None),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        );
+        let mut out = Vec::new();
+        encode_line(&clear_home, &mut out)?;
+        let text = String::from_utf8(out)?;
+        assert!(text.contains(r#""map_home_lat":null"#), "{text}");
+        assert!(text.contains(r#""map_home_lon":null"#), "{text}");
         let resume = Envelope::new(5, Request::resume_filtering());
         assert!(
             String::from_utf8({

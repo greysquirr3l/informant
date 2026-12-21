@@ -118,6 +118,12 @@ impl ConnectionsModel {
         Arc::clone(&self.vm)
     }
 
+    /// Every kept event, newest first.
+    #[must_use]
+    pub fn events(&self) -> &[ConnectionEvent] {
+        &self.events
+    }
+
     /// Find one kept event by id.
     #[must_use]
     pub fn event(&self, seq: u64) -> Option<&ConnectionEvent> {

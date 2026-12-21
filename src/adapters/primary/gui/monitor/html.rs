@@ -7,6 +7,7 @@
 
 use std::fmt::Write as _;
 
+use crate::application::connection_map::MapVm;
 use crate::application::connections_vm::{
     ConnectionsVm, FilterChipVm, InspectorVm, RuleRowVm, RulesStatusVm,
 };
@@ -17,6 +18,7 @@ use crate::domain::value::Verdict;
 use super::super::assets::{COMPONENTS_CSS, THEME_CSS};
 use super::super::theme::ThemeMode;
 use super::chart;
+use super::map;
 
 /// Stylesheet for the monitor shell (inlined after the shared sheets).
 const MONITOR_CSS: &str = include_str!("../../../../../assets/css/monitor.css");
@@ -30,6 +32,8 @@ const MAX_VISIBLE_CHIPS: usize = 4;
 pub(super) enum Tab {
     /// Live connections list and inspector.
     Connections,
+    /// World connection map (T31).
+    Map,
     /// Rules manager (T22).
     Rules,
     /// Profiles (T23).
@@ -43,6 +47,7 @@ impl Tab {
     pub(super) const fn attr(self) -> &'static str {
         match self {
             Self::Connections => "connections",
+            Self::Map => "map",
             Self::Rules => "rules",
             Self::Profiles => "profiles",
             Self::Blocklists => "blocklists",
@@ -53,6 +58,7 @@ impl Tab {
     pub(super) fn from_attr(text: &str) -> Option<Self> {
         match text {
             "connections" => Some(Self::Connections),
+            "map" => Some(Self::Map),
             "rules" => Some(Self::Rules),
             "profiles" => Some(Self::Profiles),
             "blocklists" => Some(Self::Blocklists),
@@ -101,6 +107,8 @@ pub(super) struct ShellRender<'a> {
     pub note: Option<&'a str>,
     /// Activity chart state and range controls.
     pub activity: chart::ActivityRender<'a>,
+    /// Connection map view model, built only while the Map tab is active.
+    pub map: Option<&'a MapVm>,
 }
 
 /// Availability shown before the shell has opened the database: the feature
@@ -132,6 +140,7 @@ pub(super) fn initial_document(mode: ThemeMode, reduce_motion: bool) -> String {
         loading: true,
         note: None,
         activity: chart::loading_render(),
+        map: None,
     };
     document(&view, mode, reduce_motion)
 }
@@ -141,9 +150,14 @@ pub(super) fn initial_document(mode: ThemeMode, reduce_motion: bool) -> String {
 pub(super) fn document(view: &ShellRender<'_>, mode: ThemeMode, reduce_motion: bool) -> String {
     let motion = if reduce_motion { " reduce-motion" } else { "" };
     let activity_css = chart::CSS;
+    let map_css = if view.tab == Tab::Map {
+        format!("\n{}", map::CSS)
+    } else {
+        String::new()
+    };
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
-         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n{activity_css}\n</style></head>\
+         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n{activity_css}{map_css}\n</style></head>\
          <body class=\"{}{motion}\">\n{}</body></html>",
         mode.body_class(),
         body(view),
@@ -166,6 +180,9 @@ pub(super) fn body(view: &ShellRender<'_>) -> String {
         Tab::Connections => {
             connections_main(&mut out, view);
             inspector(&mut out, view);
+        }
+        Tab::Map => {
+            out.push_str(&map::section(view.map.unwrap_or(&map::EMPTY_MAP)));
         }
         Tab::Rules => {
             out.push_str(
@@ -191,6 +208,7 @@ fn nav(out: &mut String, current: Tab) {
     out.push_str("<aside class=\"mon-side\"><div class=\"brand\">INFORMANT</div>");
     for (tab, label) in [
         (Tab::Connections, "Connections"),
+        (Tab::Map, "Map"),
         (Tab::Rules, "Rules"),
         (Tab::Profiles, "Profiles"),
         (Tab::Blocklists, "Blocklists"),
@@ -723,6 +741,7 @@ mod tests {
                 bumps: [false; 4],
                 span: Some((6, 10)),
             },
+            map: None,
         };
         Ok(body(&view))
     }
@@ -879,6 +898,7 @@ mod tests {
             loading: true,
             note: None,
             activity: chart::loading_render(),
+            map: None,
         };
         let dark = document(&view, ThemeMode::Dark, true);
         assert!(dark.contains("<body class=\"theme-dark reduce-motion\">"));
@@ -906,6 +926,7 @@ mod tests {
             loading: false,
             note: None,
             activity: chart::loading_render(),
+            map: None,
         };
         let html = body(&profiles);
         assert!(html.contains("mon-profiles"), "{html}");
@@ -928,6 +949,7 @@ mod tests {
             loading: false,
             note: None,
             activity: chart::loading_render(),
+            map: None,
         };
         assert!(body(&view).contains("<gpui-view name=\"blocklists\"></gpui-view>"));
         let rules = ShellRender {
@@ -944,6 +966,7 @@ mod tests {
             loading: false,
             note: None,
             activity: chart::loading_render(),
+            map: None,
         };
         assert!(body(&rules).contains("<gpui-view name=\"rules\"></gpui-view>"));
     }
@@ -971,6 +994,7 @@ mod tests {
                 loading: false,
                 note: None,
                 activity: chart::loading_render(),
+                map: None,
             };
             let html = document(&view, ThemeMode::Dark, false);
             assert!(
@@ -1008,6 +1032,7 @@ mod tests {
             loading: false,
             note: None,
             activity: chart::loading_render(),
+            map: None,
         };
         let html = document(&profiles, ThemeMode::Dark, false);
         assert!(
@@ -1034,6 +1059,7 @@ mod tests {
             loading: false,
             note: None,
             activity: chart::loading_render(),
+            map: None,
         };
         let html = body(&view);
         assert!(
@@ -1078,8 +1104,66 @@ mod tests {
     }
 
     #[test]
+    fn map_tab_paints_map_and_inlines_its_stylesheet_only_there() {
+        let vm = ConnectionsVm::default();
+        let country = initial_country();
+        let map_vm = MapVm::empty();
+        let view = ShellRender {
+            tab: Tab::Map,
+            daemon: DaemonState::Connected,
+            dropped_events: 0,
+            mode: crate::application::ipc::mode::ALERT,
+            vm: &vm,
+            inspector: None,
+            editing_rule: None,
+            editing_description: "",
+            country: &country,
+            history_more: false,
+            loading: false,
+            note: None,
+            activity: chart::loading_render(),
+            map: Some(&map_vm),
+        };
+        let html = document(&view, ThemeMode::Dark, false);
+        assert!(
+            html.contains(r#"data-tab="map" aria-current="page""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(r#"<section class="mon-map" id="tab-map""#),
+            "{html}"
+        );
+        assert!(
+            html.contains(".mon-map {"),
+            "map stylesheet is inlined on the Map tab"
+        );
+        let fallback = ShellRender { map: None, ..view };
+        assert!(
+            body(&fallback).contains(r#"<section class="mon-map" id="tab-map""#),
+            "a missing view model still paints the empty map"
+        );
+        let connections = ShellRender {
+            tab: Tab::Connections,
+            map: None,
+            ..view
+        };
+        let html = document(&connections, ThemeMode::Dark, false);
+        assert!(
+            !html.contains(".mon-map {"),
+            "map stylesheet stays off other tabs"
+        );
+        assert!(!html.contains(r#"id="tab-map""#), "{html}");
+    }
+
+    #[test]
     fn tab_and_group_attrs_round_trip() {
-        for tab in [Tab::Connections, Tab::Rules, Tab::Profiles, Tab::Blocklists] {
+        for tab in [
+            Tab::Connections,
+            Tab::Map,
+            Tab::Rules,
+            Tab::Profiles,
+            Tab::Blocklists,
+        ] {
             assert_eq!(Tab::from_attr(tab.attr()), Some(tab));
         }
         assert!(Tab::from_attr("nope").is_none());

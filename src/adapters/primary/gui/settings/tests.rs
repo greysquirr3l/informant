@@ -71,7 +71,7 @@ fn painted_text(html: &str) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let page = cx.update(|cx| cx.new(|_| page));
     let shell_page = page.clone();
     let window = cx
-        .open_window(size(px(760.0), px(1900.0)), move |_, cx| {
+        .open_window(size(px(760.0), px(2200.0)), move |_, cx| {
             cx.new(|_| Shell { page: shell_page })
         })
         .map_err(|error| error.to_string())?;
@@ -116,6 +116,9 @@ fn settings_document_paints_every_section_and_control_label() -> R {
         "Default refresh cadence",
         "GeoIP",
         "Database path",
+        "Map",
+        "Home latitude",
+        "Home longitude",
         "Appearance",
         "Theme",
         "Reduce motion",
@@ -139,6 +142,8 @@ fn render_body_covers_every_control() {
         "data-mode=",
         "data-minutes=",
         "name=\"geoip_database\"",
+        "name=\"map_home_lat\"",
+        "name=\"map_home_lon\"",
         "data-splash=",
         "data-theme=",
         "data-reduce-motion=",

@@ -32,6 +32,7 @@ use crate::application::activity_chart::{
     ActivityVm, LiveEvent, Range, changed_stats, live_events, query_has_span, stat_values,
     with_span, without_span,
 };
+use crate::application::connection_map::{GeoPoint, build_map, bundled_basemap};
 use crate::application::connections_model::ConnectionsModel;
 use crate::application::connections_vm::FilterKey;
 use crate::application::connections_vm::{rule_for_event, rule_to_dto};
@@ -40,6 +41,7 @@ use crate::application::country_lookup::{
 };
 use crate::application::ipc::{Request, SnapshotDto};
 use crate::application::query_events::Cursor;
+use crate::application::settings_view::settings_from_dto;
 use crate::domain::rule::Rule;
 use crate::domain::search::{GroupBy, Query};
 use crate::domain::value::{RuleDuration, Verdict};
@@ -83,6 +85,7 @@ pub(super) struct ShellState {
     tab: Tab,
     daemon: DaemonState,
     country: CountryAvailability,
+    home: Option<GeoPoint>,
     dropped_events: u64,
     agent_mode: String,
     loading: bool,
@@ -149,6 +152,7 @@ impl ShellState {
             tab: Tab::Connections,
             daemon: DaemonState::Offline,
             country,
+            home: None,
             dropped_events: 0,
             agent_mode: crate::application::ipc::mode::ALERT.to_owned(),
             loading: true,
@@ -207,6 +211,7 @@ impl ShellState {
             country: CountryAvailability::Disabled(
                 crate::application::country_lookup::CountryUnavailable::FeatureDisabled,
             ),
+            home: None,
             dropped_events: 0,
             agent_mode: crate::application::ipc::mode::ALERT.to_owned(),
             loading: false,
@@ -339,6 +344,8 @@ impl ShellState {
                     (_, true) => DaemonState::Connected,
                     (_, false) => DaemonState::Offline,
                 };
+                let settings = settings_from_dto(&dto.settings);
+                self.home = home_location(settings.map_home_lat, settings.map_home_lon);
                 self.agent_mode = dto.mode;
             }
             Err(error) => self.note = Some(format!("agent unavailable: {error}")),
@@ -565,6 +572,18 @@ impl ShellState {
     fn render_page(&self, cx: &mut Context<'_, Self>) {
         let vm = self.model.read(cx).vm();
         let inspector = self.model.read(cx).inspector_vm();
+        let map_vm = if self.tab == Tab::Map {
+            let model = self.model.read(cx);
+            Some(build_map(
+                model.events(),
+                bundled_basemap(),
+                &self.country,
+                self.home,
+                self.loading,
+            ))
+        } else {
+            None
+        };
         let editing_rule = self.editing.as_ref().map(|(name, _)| name.as_str());
         let editing_description = self
             .editing
@@ -590,6 +609,7 @@ impl ShellState {
                 bumps,
                 span: self.activity_span.get(),
             },
+            map: map_vm.as_ref(),
         };
         let html = html::document(&view, self.mode, self.reduce_motion);
         let page = self.page.clone();
@@ -642,7 +662,11 @@ impl ShellState {
         if elapsed >= CHART_REPAINT_NANOS && !self.typing_in_page(cx) {
             self.activity_last_repaint_nanos.set(now_nanos);
             self.activity_bumps.set(bumps);
-            self.render_page(cx);
+            // Only the Connections tab shows the chart; other tabs (the Map
+            // tab especially) skip the full document re-parse until opened.
+            if self.tab == Tab::Connections {
+                self.render_page(cx);
+            }
         } else {
             self.update_stat_tiles(cx, bumps);
         }
@@ -1020,6 +1044,11 @@ impl ShellState {
             }
         }
     }
+}
+
+/// The manual home pin from Settings, when both coordinates are valid.
+fn home_location(lat: Option<f64>, lon: Option<f64>) -> Option<GeoPoint> {
+    lat.zip(lon).and_then(|(lat, lon)| GeoPoint::new(lat, lon))
 }
 
 /// Open the configured country database; any failure becomes the explanation
@@ -1814,5 +1843,41 @@ mod tests {
             [false; 4]
         );
         Ok(())
+    }
+
+    #[test]
+    fn home_location_requires_a_valid_pair() {
+        assert_eq!(
+            home_location(Some(52.5), Some(13.5)),
+            Some(GeoPoint {
+                lat: 52.5,
+                lon: 13.5
+            })
+        );
+        assert_eq!(
+            home_location(Some(52.5), None),
+            None,
+            "a lone latitude is ignored"
+        );
+        assert_eq!(
+            home_location(None, Some(13.5)),
+            None,
+            "a lone longitude is ignored"
+        );
+        assert_eq!(
+            home_location(Some(91.0), Some(13.5)),
+            None,
+            "latitude out of range"
+        );
+        assert_eq!(
+            home_location(Some(52.5), Some(181.0)),
+            None,
+            "longitude out of range"
+        );
+        assert_eq!(
+            home_location(Some(f64::NAN), Some(13.5)),
+            None,
+            "NaN is rejected"
+        );
     }
 }

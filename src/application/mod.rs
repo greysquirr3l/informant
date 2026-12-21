@@ -8,6 +8,7 @@ pub mod blocklist_manage;
 pub mod blocklist_records;
 pub mod blocklist_refresh;
 pub mod blocklist_view;
+pub mod connection_map;
 pub mod connections_model;
 pub mod connections_vm;
 #[cfg(feature = "gui")]

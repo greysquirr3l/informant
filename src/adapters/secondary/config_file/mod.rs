@@ -47,6 +47,12 @@ struct GeoipIn {
 }
 
 #[derive(Deserialize, Default)]
+struct MapIn {
+    home_lat: Option<f64>,
+    home_lon: Option<f64>,
+}
+
+#[derive(Deserialize, Default)]
 struct BlocklistIn {
     refresh: Option<String>,
 }
@@ -56,6 +62,7 @@ struct FileIn {
     mode: Option<String>,
     resume_filtering_at: Option<i64>,
     geoip: Option<GeoipIn>,
+    map: Option<MapIn>,
     splash: Option<bool>,
     theme: Option<String>,
     reduce_motion: Option<bool>,
@@ -97,6 +104,22 @@ fn take_table(table: &mut Table, key: &str) -> Result<Table, ConfigError> {
         None => Ok(Table::new()),
         Some(Value::Table(inner)) => Ok(inner),
         Some(_) => Err(ConfigError::Parse(format!("`{key}` must be a table"))),
+    }
+}
+
+/// Only a complete in-range home coordinate pair is accepted from a
+/// hand-edited file; a partial or out-of-range pair is ignored.
+fn valid_home(lat: Option<f64>, lon: Option<f64>) -> (Option<f64>, Option<f64>) {
+    match (lat, lon) {
+        (Some(lat), Some(lon))
+            if lat.is_finite()
+                && (-90.0..=90.0).contains(&lat)
+                && lon.is_finite()
+                && (-180.0..=180.0).contains(&lon) =>
+        {
+            (Some(lat), Some(lon))
+        }
+        _ => (None, None),
     }
 }
 
@@ -289,10 +312,14 @@ impl ConfigFile {
             .and_then(|geoip| geoip.database)
             .map(|raw| raw.trim().to_owned())
             .filter(|raw| !raw.is_empty());
+        let map = parsed.map.unwrap_or_default();
+        let (map_home_lat, map_home_lon) = valid_home(map.home_lat, map.home_lon);
         let settings = Settings {
             mode,
             resume_filtering_at: parsed.resume_filtering_at,
             geoip_database,
+            map_home_lat,
+            map_home_lon,
             splash: parsed.splash.unwrap_or(defaults.splash),
             theme,
             reduce_motion: parsed.reduce_motion,
@@ -465,6 +492,17 @@ impl SettingsStore for ConfigFile {
         if !geoip.is_empty() {
             table.insert("geoip".into(), Value::Table(geoip));
         }
+        let mut map = take_table(&mut table, "map")?;
+        if let (Some(lat), Some(lon)) = (settings.map_home_lat, settings.map_home_lon) {
+            map.insert("home_lat".into(), Value::Float(lat));
+            map.insert("home_lon".into(), Value::Float(lon));
+        } else {
+            map.remove("home_lat");
+            map.remove("home_lon");
+        }
+        if !map.is_empty() {
+            table.insert("map".into(), Value::Table(map));
+        }
         let mut blocklist = take_table(&mut table, "blocklist")?;
         blocklist.insert(
             "refresh".into(),
@@ -491,6 +529,8 @@ mod tests {
             mode: ModeSetting::SilentDeny,
             resume_filtering_at: Some(1_700_000_000),
             geoip_database: Some("/home/u/GeoLite2-Country.mmdb".into()),
+            map_home_lat: Some(52.5),
+            map_home_lon: Some(13.5),
             splash: false,
             theme: ThemeSetting::Light,
             reduce_motion: Some(true),
@@ -767,6 +807,38 @@ mod tests {
         assert_eq!(settings.prompt_timeout_secs, 1);
         assert_eq!(settings.history_max_rows, 1);
         assert_eq!(settings.history_max_age_days, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn map_home_coordinates_round_trip_and_invalid_values_are_ignored() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        fs::write(
+            f.path(),
+            "[map]\nhome_lat = 52.5\nhome_lon = 13.5\nfuture = true\n",
+        )?;
+        let settings = f.load_settings()?;
+        assert_eq!(settings.map_home_lat, Some(52.5));
+        assert_eq!(settings.map_home_lon, Some(13.5));
+        f.save_settings(&Settings::default())?;
+        let saved: Table = toml::from_str(&fs::read_to_string(f.path())?)?;
+        assert_eq!(saved.get("map").and_then(|v| v.get("home_lat")), None);
+        assert_eq!(saved.get("map").and_then(|v| v.get("home_lon")), None);
+        assert_eq!(
+            saved.get("map").and_then(|v| v.get("future")),
+            Some(&Value::Boolean(true)),
+            "unrelated keys in the table are preserved"
+        );
+        fs::write(f.path(), "[map]\nhome_lat = 91.0\nhome_lon = 10.0\n")?;
+        let invalid = f.load_settings()?;
+        assert_eq!(invalid.map_home_lat, None);
+        assert_eq!(invalid.map_home_lon, None);
+        fs::write(f.path(), "[map]\nhome_lat = 52.5\n")?;
+        let partial = f.load_settings()?;
+        assert_eq!(partial.map_home_lat, None);
+        assert_eq!(partial.map_home_lon, None);
         Ok(())
     }
 

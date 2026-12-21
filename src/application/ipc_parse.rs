@@ -34,7 +34,7 @@ pub enum WindowTarget {
 }
 
 /// A request whose values have all been parsed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Read the current state.
     Snapshot,
@@ -214,8 +214,11 @@ fn parse_settings_patch(dto: &SettingsUpdateDto) -> Result<SettingsPatch, Domain
     {
         return Err(invalid("geoip.database", "must not contain a NUL byte"));
     }
+    validate_map_home(dto)?;
     let patch = SettingsPatch {
         geoip_database: dto.geoip_database.clone(),
+        map_home_lat: dto.map_home_lat,
+        map_home_lon: dto.map_home_lon,
         splash: dto.splash,
         theme,
         reduce_motion: dto.reduce_motion,
@@ -231,6 +234,26 @@ fn parse_settings_patch(dto: &SettingsUpdateDto) -> Result<SettingsPatch, Domain
         return Err(invalid("settings", "no settings to change"));
     }
     Ok(patch)
+}
+
+fn validate_map_home(dto: &SettingsUpdateDto) -> Result<(), DomainError> {
+    if let Some(lat) = dto.map_home_lat.flatten()
+        && !(lat.is_finite() && (-90.0..=90.0).contains(&lat))
+    {
+        return Err(invalid(
+            "map.home_lat",
+            "must be between -90 and 90 degrees",
+        ));
+    }
+    if let Some(lon) = dto.map_home_lon.flatten()
+        && !(lon.is_finite() && (-180.0..=180.0).contains(&lon))
+    {
+        return Err(invalid(
+            "map.home_lon",
+            "must be between -180 and 180 degrees",
+        ));
+    }
+    Ok(())
 }
 
 fn parse_subscription_name(text: &str) -> Result<SubscriptionName, DomainError> {

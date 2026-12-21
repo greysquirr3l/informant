@@ -9,6 +9,7 @@ mod client;
 mod html;
 mod list;
 mod live;
+mod map;
 #[cfg(test)]
 mod probe;
 mod shell;

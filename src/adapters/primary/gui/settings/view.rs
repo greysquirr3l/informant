@@ -328,6 +328,37 @@ fn geoip_card(settings: &Settings, geoip_enabled: bool) -> String {
     )
 }
 
+fn map_card(settings: &Settings) -> String {
+    let fields = SettingsFields::from_settings(settings);
+    let lat = field(
+        "map_home_lat",
+        "Home latitude",
+        &fields.map_home_lat,
+        "number",
+        " min=\"-90\" max=\"90\" step=\"any\"",
+    );
+    let lon = field(
+        "map_home_lon",
+        "Home longitude",
+        &fields.map_home_lon,
+        "number",
+        " min=\"-180\" max=\"180\" step=\"any\"",
+    );
+    format!(
+        "<section class=\"s-card\"><h2>Map</h2>{}{}<p class=\"s-note\">Manual home pin for the Map tab arcs; it is never looked up over the network. Leave both blank to show destination markers without arcs.</p></section>",
+        row(
+            "Home latitude",
+            "Degrees north/south (-90 to 90); set together with longitude.",
+            &lat,
+        ),
+        row(
+            "Home longitude",
+            "Degrees east/west (-180 to 180); set together with latitude.",
+            &lon,
+        ),
+    )
+}
+
 fn appearance_card(settings: &Settings) -> String {
     let theme_control = radio_group(
         "theme",
@@ -397,6 +428,7 @@ pub(super) fn render_body(
     html.push_str(&history_card(settings));
     html.push_str(&blocklists_card(settings));
     html.push_str(&geoip_card(settings, geoip_enabled));
+    html.push_str(&map_card(settings));
     html.push_str(&appearance_card(settings));
     html.push_str("<div class=\"s-actions\"><span class=\"s-hint\">The path and numeric limits save with Save; buttons and switches apply immediately.</span><button id=\"settings-save\" class=\"btn primary\" type=\"submit\">Save</button></div>");
     html.push_str("</form></div>");
