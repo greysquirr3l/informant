@@ -301,21 +301,39 @@ fn status_and_mode_talk_to_the_agent() -> R {
 }
 
 #[test]
-fn monitor_and_prompt_do_not_need_xdg_runtime_dir() -> R {
+fn only_agent_backed_commands_need_xdg_runtime_dir() -> R {
     let out = informant()?
         .env_remove("XDG_RUNTIME_DIR")
         .arg("monitor")
         .output()?;
     assert_eq!(out.status.code(), Some(3));
     let err = String::from_utf8(out.stderr)?;
+    // The monitor window plugs in with the `gui` feature; without it the
+    // rebuild hint is the whole story.
+    #[cfg(feature = "gui")]
     assert!(err.contains("not wired up"), "{err}");
+    #[cfg(not(feature = "gui"))]
+    assert!(err.contains("rebuild with"), "{err}");
     assert!(!err.contains("XDG_RUNTIME_DIR"), "{err}");
+
+    // The prompt window fetches its view from the agent, so with the `gui`
+    // feature it needs a socket; without it the rebuild hint still prints.
     let prompt = informant()?
         .env_remove("XDG_RUNTIME_DIR")
         .args(["prompt", "9"])
         .output()?;
-    assert_eq!(prompt.status.code(), Some(3));
-    assert!(!String::from_utf8(prompt.stderr)?.contains("XDG_RUNTIME_DIR"));
+    #[cfg(feature = "gui")]
+    {
+        assert_eq!(prompt.status.code(), Some(4));
+        let text = String::from_utf8(prompt.stderr)?;
+        assert!(text.contains("XDG_RUNTIME_DIR"), "{text}");
+    }
+    #[cfg(not(feature = "gui"))]
+    {
+        assert_eq!(prompt.status.code(), Some(3));
+        assert!(!String::from_utf8(prompt.stderr)?.contains("XDG_RUNTIME_DIR"));
+    }
+
     let listed = informant()?
         .env_remove("XDG_RUNTIME_DIR")
         .args(["rules", "list", "--dir", DAEMON_FIXTURES])

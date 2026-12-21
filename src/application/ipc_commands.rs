@@ -11,9 +11,10 @@ use thiserror::Error;
 
 use crate::application::ipc::{Request, Response, RuleDto, RuleListDto, SnapshotDto, code};
 use crate::application::ipc_parse::Command;
+use crate::application::prompt_wire::prompt_view_to_dto;
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
-use crate::domain::prompt::{Decision, Mode, PromptId};
+use crate::domain::prompt::{Decision, Mode, PromptId, PromptView};
 use crate::domain::rule::Rule;
 use crate::domain::value::RuleName;
 
@@ -108,6 +109,15 @@ pub trait RuleListSource: Sync {
     fn list_rules(&self) -> impl Future<Output = Result<Vec<RuleDto>, CommandError>> + Send;
 }
 
+/// Reads one prompt's rendered view for the prompt window.
+pub trait PromptViewSource: Sync {
+    /// The view of prompt `id`, or `NotFound` when it never existed or was evicted.
+    fn prompt_view(
+        &self,
+        id: PromptId,
+    ) -> impl Future<Output = Result<PromptView, CommandError>> + Send;
+}
+
 /// Everything the dispatcher needs; implemented automatically for any type
 /// that implements all the narrow ports.
 pub trait Commands:
@@ -118,6 +128,7 @@ pub trait Commands:
     + BlocklistCommands
     + SnapshotSource
     + RuleListSource
+    + PromptViewSource
 {
 }
 
@@ -129,6 +140,7 @@ impl<T> Commands for T where
         + BlocklistCommands
         + SnapshotSource
         + RuleListSource
+        + PromptViewSource
 {
 }
 
@@ -162,6 +174,12 @@ impl<C: Commands> Dispatcher<C> {
             }
             Command::Subscribe => {
                 return Response::error(code::INVALID, "subscribe is not a dispatched command");
+            }
+            Command::PromptView(id) => {
+                return match self.commands.prompt_view(id).await {
+                    Ok(view) => Response::PromptView(prompt_view_to_dto(&view)),
+                    Err(err) => Response::from(err),
+                };
             }
             Command::Answer { id, decision } => self.commands.answer(id, decision).await,
             Command::SetMode(mode) => self.commands.set_mode(mode).await,

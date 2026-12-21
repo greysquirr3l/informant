@@ -22,7 +22,7 @@ use crate::application::ipc::{
 };
 use crate::application::ipc_commands::{
     BlocklistCommands, CommandError, Dispatcher, ModeCommands, ProfileCommands, PromptCommands,
-    RuleCommands, RuleListSource, SnapshotSource,
+    PromptViewSource, RuleCommands, RuleListSource, SnapshotSource,
 };
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -112,6 +112,15 @@ impl SnapshotSource for Fake {
 impl RuleListSource for Fake {
     fn list_rules(&self) -> impl Future<Output = Result<Vec<RuleDto>, CommandError>> + Send {
         ready(Ok(Vec::new()))
+    }
+}
+
+impl PromptViewSource for Fake {
+    fn prompt_view(
+        &self,
+        _id: PromptId,
+    ) -> impl Future<Output = Result<crate::domain::prompt::PromptView, CommandError>> + Send {
+        ready(Err(CommandError::NotFound("prompt".into())))
     }
 }
 

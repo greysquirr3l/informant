@@ -103,6 +103,11 @@ pub enum Request {
     Snapshot(NoArgs),
     /// Start receiving [`Response::Event`] pushes on this connection.
     SubscribeEvents(NoArgs),
+    /// Read the rendered view of one prompt (open or retained).
+    PromptView {
+        /// Prompt to describe.
+        prompt_id: u64,
+    },
     /// Answer a pending prompt.
     AnswerPrompt {
         /// Prompt to answer.
@@ -204,13 +209,22 @@ impl Request {
         Self::ListRules(NoArgs {})
     }
 
+    /// `PromptView`.
+    #[must_use]
+    pub const fn prompt_view(prompt_id: u64) -> Self {
+        Self::PromptView { prompt_id }
+    }
+
     /// Whether repeating this request would change something. Only these are
     /// recorded for replay; reads always run fresh.
     #[must_use]
     pub const fn is_command(&self) -> bool {
         !matches!(
             self,
-            Self::Snapshot(_) | Self::SubscribeEvents(_) | Self::ListRules(_)
+            Self::Snapshot(_)
+                | Self::SubscribeEvents(_)
+                | Self::ListRules(_)
+                | Self::PromptView { .. }
         )
     }
 }
@@ -225,6 +239,8 @@ pub enum Response {
     Snapshot(SnapshotDto),
     /// Reply to [`Request::ListRules`].
     Rules(RuleListDto),
+    /// Reply to [`Request::PromptView`].
+    PromptView(PromptViewDto),
     /// A live event, pushed after [`Request::SubscribeEvents`].
     Event(EventDto),
     /// The subscriber fell behind and was dropped: reconnect and re-read state.
@@ -333,6 +349,54 @@ pub struct PendingDto {
     pub age_secs: u64,
 }
 
+/// One scope choice of a prompt view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeOptionDto {
+    /// One of the [`scope`] strings.
+    pub scope: String,
+    /// Display label produced by the domain.
+    pub label: String,
+    /// Whether the domain preselects it.
+    pub selected: bool,
+}
+
+/// One duration choice of a prompt view.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DurationOptionDto {
+    /// The duration in its wire spelling.
+    pub duration: String,
+    /// Display label produced by the domain.
+    pub label: String,
+    /// Whether the domain preselects it.
+    pub selected: bool,
+}
+
+/// The domain-built view of one prompt, as sent to the prompt window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PromptViewDto {
+    /// Prompt id.
+    pub prompt_id: u64,
+    /// File name of the process path.
+    pub app_name: String,
+    /// Full process path.
+    pub process_path: String,
+    /// `<app> wants to connect to <host or ip>`.
+    pub headline: String,
+    /// `host:port (protocol)`.
+    pub destination: String,
+    /// `+N` when N other prompts are open.
+    pub pending_badge: Option<String>,
+    /// Resolution status, e.g. `auto-answered 3 minutes ago`.
+    pub status_line: Option<String>,
+    /// Applicable scope radios.
+    pub scope_options: Vec<ScopeOptionDto>,
+    /// Duration dropdown entries.
+    pub duration_options: Vec<DurationOptionDto>,
+}
+
 /// Agent state for a window that just opened.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct SnapshotDto {
@@ -433,6 +497,7 @@ mod tests {
         assert!(!Request::snapshot().is_command());
         assert!(!Request::subscribe_events().is_command());
         assert!(!Request::list_rules().is_command());
+        assert!(!Request::prompt_view(1).is_command());
         assert!(Request::PauseFiltering { minutes: 1 }.is_command());
     }
 

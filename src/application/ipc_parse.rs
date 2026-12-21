@@ -22,6 +22,8 @@ pub enum Command {
     Snapshot,
     /// Start the live event feed.
     Subscribe,
+    /// Read one prompt's rendered view.
+    PromptView(PromptId),
     /// Answer a pending prompt.
     Answer {
         /// The prompt.
@@ -133,6 +135,7 @@ impl TryFrom<Request> for Command {
         Ok(match request {
             Request::Snapshot(_) => Self::Snapshot,
             Request::SubscribeEvents(_) => Self::Subscribe,
+            Request::PromptView { prompt_id } => Self::PromptView(PromptId(prompt_id)),
             Request::AnswerPrompt {
                 prompt_id,
                 scope,

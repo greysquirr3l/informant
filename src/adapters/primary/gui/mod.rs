@@ -3,6 +3,7 @@
 
 pub mod assets;
 pub mod gallery;
+pub mod prompt;
 pub mod theme;
 
 mod tokens;

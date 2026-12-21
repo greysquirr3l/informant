@@ -5,3 +5,4 @@ pub mod config_file;
 pub mod daemon_link;
 pub mod notifier;
 pub mod sqlite;
+pub mod window_launcher;

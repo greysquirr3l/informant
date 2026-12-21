@@ -11,6 +11,19 @@ pub const COMPONENTS_CSS: &str = include_str!("../../../../assets/css/components
 /// The component gallery body fragment.
 pub const GALLERY_HTML: &str = include_str!("../../../../assets/html/gallery.html");
 
+/// Stylesheet for the detailed connection alert window.
+pub const PROMPT_CSS: &str = include_str!("../../../../assets/css/prompt.css");
+
+fn compose(extra_css: &str, body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
+    let motion = if reduce_motion { " reduce-motion" } else { "" };
+    format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
+         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{extra_css}\n</style></head>\
+         <body class=\"{}{motion}\">\n{body_html}\n</body></html>",
+        mode.body_class(),
+    )
+}
+
 /// Composes a full HTML document around `body_html`.
 ///
 /// The theme class decides light or dark (Rust is the source of truth because
@@ -20,13 +33,13 @@ pub const GALLERY_HTML: &str = include_str!("../../../../assets/html/gallery.htm
 /// needs no resource loading.
 #[must_use]
 pub fn document(body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
-    let motion = if reduce_motion { " reduce-motion" } else { "" };
-    format!(
-        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
-         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n</style></head>\
-         <body class=\"{}{motion}\">\n{body_html}\n</body></html>",
-        mode.body_class(),
-    )
+    compose("", body_html, mode, reduce_motion)
+}
+
+/// A full document for the detailed prompt window around `body_html`.
+#[must_use]
+pub fn prompt_document(body_html: &str, mode: ThemeMode, reduce_motion: bool) -> String {
+    compose(PROMPT_CSS, body_html, mode, reduce_motion)
 }
 
 /// The gallery as a full document.

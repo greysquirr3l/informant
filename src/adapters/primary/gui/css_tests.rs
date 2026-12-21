@@ -1,7 +1,7 @@
 //! Guards over `assets/css/*.css`: reduced-motion coverage, token usage and the
 //! docs/css-techniques.md deny-list.
 
-use super::assets::{COMPONENTS_CSS, GALLERY_HTML, THEME_CSS};
+use super::assets::{COMPONENTS_CSS, GALLERY_HTML, PROMPT_CSS, THEME_CSS};
 use super::tokens::{declarations, strip_comments};
 
 /// One CSS rule: its prelude (`.a, .b` or `@media ...`) and the raw text between its braces.
@@ -96,7 +96,11 @@ const RM_PREFIX: &str = "body.reduce-motion ";
 
 #[test]
 fn every_keyframes_is_disabled_by_both_reduced_motion_paths() {
-    for (file, css) in [("components.css", COMPONENTS_CSS), ("theme.css", THEME_CSS)] {
+    for (file, css) in [
+        ("components.css", COMPONENTS_CSS),
+        ("theme.css", THEME_CSS),
+        ("prompt.css", PROMPT_CSS),
+    ] {
         let css = strip_comments(css);
         let rules = parse_rules(&css);
         let names = keyframe_names(&rules);
@@ -210,9 +214,11 @@ fn every_custom_property_used_by_components_is_declared() {
     }
     // Per-instance values set inline in markup.
     declared.push("i".to_owned());
+    let prompt = strip_comments(PROMPT_CSS);
     for (file, css) in [
         ("components.css", &components),
         ("gallery.html", &GALLERY_HTML.to_owned()),
+        ("prompt.css", &prompt),
     ] {
         for used in var_uses(css) {
             assert!(
@@ -253,6 +259,7 @@ fn the_deny_list_from_css_techniques_stays_out() {
         ("theme.css", THEME_CSS),
         ("components.css", COMPONENTS_CSS),
         ("gallery.html", GALLERY_HTML),
+        ("prompt.css", PROMPT_CSS),
     ] {
         let css = strip_comments(css);
         for word in banned {

@@ -11,6 +11,7 @@ pub mod mode_gateway;
 pub mod pause_filtering;
 pub mod prompt_flow;
 pub mod prompt_notify;
+pub mod prompt_wire;
 pub mod query_events;
 pub mod record_alert;
 pub mod record_event;

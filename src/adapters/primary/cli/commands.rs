@@ -146,14 +146,46 @@ pub fn run_monitor(args: &MonitorArgs) -> Result<(), CliError> {
     gui_hook("the monitor")
 }
 
-/// Hook for `informant prompt <id>`.
+/// Open `informant prompt <id>`: fetch the prompt's view from the agent and
+/// open the window.
 ///
 /// # Errors
-/// [`CliError::NotWiredYet`] with the `gui` feature (the window code plugs in
-/// here), [`CliError::GuiDisabled`] without it.
-pub fn run_prompt(args: &PromptArgs) -> Result<(), CliError> {
+/// [`CliError::GuiDisabled`] without the `gui` feature; with it, the same
+/// agent errors as `status`, [`CliError::Refused`] when the prompt is gone,
+/// and [`CliError::Window`] when the window cannot be opened.
+pub fn run_prompt(args: &PromptArgs, socket: &Path) -> Result<(), CliError> {
     debug!(prompt = args.id.0, "prompt window requested");
-    gui_hook("the prompt window")
+    prompt_window(args.id, socket)
+}
+
+#[cfg(feature = "gui")]
+fn prompt_window(id: crate::domain::prompt::PromptId, socket: &Path) -> Result<(), CliError> {
+    let mut client = connect(socket)?;
+    let dto = match client.request(&Request::prompt_view(id.0))? {
+        Response::PromptView(dto) => dto,
+        Response::Error { code, message } => return Err(CliError::Refused { code, message }),
+        _ => return Err(CliError::UnexpectedReply),
+    };
+    let view = crate::application::prompt_wire::prompt_view_from_dto(dto).map_err(|error| {
+        CliError::Window {
+            what: "the prompt window",
+            reason: error.to_string(),
+        }
+    })?;
+    crate::adapters::primary::gui::prompt::run_prompt(&view, socket).map_err(|error| {
+        CliError::Window {
+            what: "the prompt window",
+            reason: error.to_string(),
+        }
+    })
+}
+
+#[cfg(not(feature = "gui"))]
+const fn prompt_window(
+    _id: crate::domain::prompt::PromptId,
+    _socket: &Path,
+) -> Result<(), CliError> {
+    Err(CliError::GuiDisabled("the prompt window"))
 }
 
 #[cfg(feature = "gui")]
@@ -193,7 +225,13 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
             socket: socket_or_default(socket)?,
         }),
         Command::Monitor(args) => run_monitor(&args),
-        Command::Prompt(args) => run_prompt(&args),
+        // The prompt window fetches its view from the agent, so with the
+        // `gui` feature it needs a socket. Without it nothing opens and the
+        // rebuild hint stays reachable when `XDG_RUNTIME_DIR` is unset.
+        #[cfg(feature = "gui")]
+        Command::Prompt(args) => run_prompt(&args, &socket_or_default(socket)?),
+        #[cfg(not(feature = "gui"))]
+        Command::Prompt(args) => run_prompt(&args, Path::new("")),
         Command::Status(args) => status(&socket_or_default(socket)?, &args, out),
         Command::Rules(RulesCommand::List(args)) => rules_list(socket, &args, out),
         Command::Rules(RulesCommand::Export(args)) => rules_export(&args, out),
@@ -547,6 +585,9 @@ mod tests {
         assert!(matches!(agent, Err(CliError::NotWiredYet(_))));
         let (_, prompt) = run_args(&["--socket", "/x.sock", "prompt", "7"])?;
         let err = prompt.err().ok_or("succeeded")?;
+        #[cfg(feature = "gui")]
+        assert!(matches!(err, CliError::AgentNotRunning(_)));
+        #[cfg(not(feature = "gui"))]
         assert_eq!(err.exit_code(), 3);
         let (_, monitor) = run_args(&["--socket", "/x.sock", "monitor"])?;
         assert_eq!(monitor.err().ok_or("succeeded")?.exit_code(), 3);
