@@ -1,6 +1,7 @@
 //! Primary (driving) adapters: CLI, gRPC server, UI. They call into the
 //! application layer.
 
+pub mod blocklist_scheduler;
 pub mod cli;
 pub mod grpc;
 #[cfg(feature = "gui")]

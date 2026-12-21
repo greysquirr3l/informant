@@ -17,12 +17,15 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
 use super::{IpcConfig, IpcHandle, MAX_CONNECTIONS, Subscribers, bind_private, serve, socket_path};
 use crate::adapters::secondary::agent_client::AgentClient;
+use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{
-    Envelope, EventDto, Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
+    BlocklistDto, BlocklistsDto, Envelope, EventDto, Request, Response, RuleDto, RuleListDto,
+    SnapshotDto, code,
 };
 use crate::application::ipc_commands::{
-    BlocklistCommands, CommandError, Dispatcher, ModeCommands, ProfileCommands, PromptCommands,
-    PromptViewSource, RuleCommands, RuleListSource, SnapshotSource,
+    BlocklistAdmin, BlocklistCommands, BlocklistQuery, CommandError, Dispatcher, ModeCommands,
+    ProfileCommands, PromptCommands, PromptViewSource, RuleCommands, RuleListSource,
+    SnapshotSource,
 };
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -94,6 +97,40 @@ impl BlocklistCommands for Fake {
     fn refresh(
         &self,
         _name: SubscriptionName,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+}
+
+impl BlocklistQuery for Fake {
+    fn blocklists(&self) -> impl Future<Output = Result<BlocklistsDto, CommandError>> + Send {
+        ready(Ok(BlocklistsDto {
+            subscriptions: vec![BlocklistDto {
+                name: "My-List".into(),
+                url: "https://example.com/list.txt".into(),
+                kind: "hosts".into(),
+                refresh: "daily".into(),
+                last_fetched: None,
+                entry_count: 0,
+                enabled: false,
+            }],
+            suggestions: Vec::new(),
+        }))
+    }
+}
+
+impl BlocklistAdmin for Fake {
+    fn set_blocklist_enabled(
+        &self,
+        _name: SubscriptionName,
+        _enabled: bool,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send {
+        ready(Ok(()))
+    }
+
+    fn add_blocklist(
+        &self,
+        _entry: NewBlocklist,
     ) -> impl Future<Output = Result<(), CommandError>> + Send {
         ready(Ok(()))
     }

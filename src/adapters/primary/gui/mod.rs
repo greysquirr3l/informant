@@ -2,6 +2,8 @@
 //! the component gallery. The agent never loads this module (`gui` feature).
 
 pub mod assets;
+pub mod blocklists;
+pub mod blocklists_html;
 pub mod gallery;
 pub mod prompt;
 pub mod theme;

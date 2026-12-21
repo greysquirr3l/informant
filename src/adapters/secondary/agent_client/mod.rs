@@ -100,9 +100,19 @@ impl AgentClient {
     /// # Errors
     /// Fails when the socket is missing or refuses the connection.
     pub fn connect(path: &Path) -> Result<Self, ClientError> {
+        Self::connect_with_timeout(path, DEFAULT_TIMEOUT)
+    }
+
+    /// Connect to the agent socket with `timeout` on reads and writes, for
+    /// requests that legitimately take longer than a snapshot (a blocklist
+    /// refresh downloads a list).
+    ///
+    /// # Errors
+    /// Fails when the socket is missing or refuses the connection.
+    pub fn connect_with_timeout(path: &Path, timeout: Duration) -> Result<Self, ClientError> {
         let stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(DEFAULT_TIMEOUT))?;
-        stream.set_write_timeout(Some(DEFAULT_TIMEOUT))?;
+        stream.set_read_timeout(Some(timeout))?;
+        stream.set_write_timeout(Some(timeout))?;
         let reader = LineReader {
             reader: BufReader::new(stream.try_clone()?),
             buf: Vec::new(),

@@ -19,6 +19,8 @@ allow = [
     "Zlib",
     "MPL-2.0",
     "CC0-1.0",
+    # Mozilla CA root store bundled by webpki-roots (reqwest rustls-tls).
+    "CDLA-Permissive-2.0",
     "Unlicense",
     "0BSD",
 ]

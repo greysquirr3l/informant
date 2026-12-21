@@ -2,9 +2,15 @@
 //! inline in the handler that calls them; there is no separate ports module.
 
 pub mod ask_rule;
+pub mod blocklist_commands;
+pub mod blocklist_manage;
+pub mod blocklist_records;
+pub mod blocklist_refresh;
+pub mod blocklist_view;
 pub mod daemon_link;
 pub mod ingest_stats;
 pub mod ipc;
+pub mod ipc_blocklist;
 pub mod ipc_commands;
 pub mod ipc_parse;
 pub mod mode_gateway;

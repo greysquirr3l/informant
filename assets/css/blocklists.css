@@ -1,0 +1,26 @@
+/*
+ * Blocklists page. Plain flex layout with theme tokens only. The toggle on
+ * state mirrors the verified `.switch:has(:checked)` state from components.css
+ * (fixture 03) because the toggle is a button, not a hidden checkbox.
+ */
+.bl-page { padding: 24px 28px 48px; display: flex; flex-direction: column; gap: 24px; max-width: 1040px; }
+.bl-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.bl-head h1 { margin: 0; font-size: 22px; }
+.bl-summary { color: var(--muted); font-size: 13px; }
+.bl-spacer { flex: 1; }
+.bl-status { color: var(--muted); font-size: 12px; }
+.bl-section h2 { margin: 0 0 10px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+.bl-list { display: flex; flex-direction: column; gap: 10px; }
+.bl-row { display: flex; align-items: center; gap: 14px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.bl-main { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
+.bl-name { font-weight: 600; }
+.bl-sub { color: var(--muted); font-size: 12px; overflow: hidden; }
+.bl-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 12px; }
+.bl-meta .chip { background: var(--hover); color: var(--muted); }
+.bl-badge { padding: 1px 8px; border-radius: 9999px; background: var(--hover); color: var(--muted); font-size: 11px; }
+.bl-badge.on { background: var(--allow-tint); color: var(--allow); }
+.bl-actions { display: flex; align-items: center; gap: 10px; }
+.bl-empty { margin: 0; color: var(--muted); font-size: 13px; }
+.switch.is-on { background: var(--accent); border-color: var(--accent); }
+.switch.is-on .thumb { top: 2px; left: 24px; width: 24px; height: 24px; background: var(--on-accent); }
+.switch.is-on .thumb svg { opacity: 1; transform: scale(1); }

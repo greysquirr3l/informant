@@ -5,6 +5,7 @@
 
 use std::num::NonZeroU32;
 
+use crate::application::blocklist_manage::NewBlocklist;
 use crate::application::ipc::{OperatorDto, Request, RuleDto, mode, scope};
 use crate::domain::blocklist::SubscriptionName;
 use crate::domain::profile::ProfileName;
@@ -48,6 +49,17 @@ pub enum Command {
     SwitchProfile(ProfileName),
     /// Re-fetch a blocklist subscription.
     RefreshBlocklist(SubscriptionName),
+    /// List blocklist subscriptions and bundled suggestions.
+    ListBlocklists,
+    /// Enable or disable a blocklist subscription.
+    SetBlocklistEnabled {
+        /// The subscription.
+        name: SubscriptionName,
+        /// Target state.
+        enabled: bool,
+    },
+    /// Add a blocklist subscription (stored disabled).
+    AddBlocklist(NewBlocklist),
     /// Pause filtering for this many minutes.
     PauseFiltering(NonZeroU32),
     /// List the loaded rules.
@@ -78,6 +90,13 @@ fn parse_mode(text: &str) -> Result<Mode, DomainError> {
         mode::DENY_ALL => Ok(Mode::DenyAll),
         _ => Err(invalid("mode", "unknown mode")),
     }
+}
+
+fn parse_subscription_name(text: &str) -> Result<SubscriptionName, DomainError> {
+    if text.trim().is_empty() {
+        return Err(invalid("subscription", "empty name"));
+    }
+    Ok(SubscriptionName::new(text))
 }
 
 fn parse_operator(dto: &OperatorDto, depth: usize) -> Result<Operator, DomainError> {
@@ -161,12 +180,24 @@ impl TryFrom<Request> for Command {
                     .map_err(|_| invalid("profile", "not a valid profile name"))?,
             ),
             Request::RefreshBlocklist { name } => {
-                let parsed = SubscriptionName::new(&name);
-                if parsed.as_str().is_empty() {
-                    return Err(invalid("subscription", "empty name"));
-                }
-                Self::RefreshBlocklist(parsed)
+                Self::RefreshBlocklist(parse_subscription_name(&name)?)
             }
+            Request::ListBlocklists(_) => Self::ListBlocklists,
+            Request::SetBlocklistEnabled { name, enabled } => Self::SetBlocklistEnabled {
+                name: parse_subscription_name(&name)?,
+                enabled,
+            },
+            Request::AddBlocklist {
+                name,
+                url,
+                kind,
+                refresh,
+            } => Self::AddBlocklist(NewBlocklist {
+                name: parse_subscription_name(&name)?,
+                url: url.parse()?,
+                kind: kind.parse()?,
+                refresh: refresh.parse()?,
+            }),
             Request::PauseFiltering { minutes } => Self::PauseFiltering(
                 NonZeroU32::new(minutes).ok_or_else(|| invalid("minutes", "must be at least 1"))?,
             ),
@@ -218,6 +249,61 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn blocklist_requests_parse_at_the_boundary() -> R {
+        let add = Request::AddBlocklist {
+            name: "My List".into(),
+            url: "https://example.com/list.txt".into(),
+            kind: "hosts".into(),
+            refresh: "daily".into(),
+        };
+        let Command::AddBlocklist(entry) = Command::try_from(add)? else {
+            return Err("expected an add command".into());
+        };
+        assert_eq!(entry.name.as_str(), "My-List");
+        assert_eq!(entry.url.as_str(), "https://example.com/list.txt");
+        assert_eq!(entry.kind, crate::domain::blocklist::BlocklistKind::Hosts);
+        assert_eq!(entry.refresh, crate::domain::blocklist::Refresh::Daily);
+
+        let set = Request::SetBlocklistEnabled {
+            name: "My List".into(),
+            enabled: true,
+        };
+        assert_eq!(
+            Command::try_from(set)?,
+            Command::SetBlocklistEnabled {
+                name: SubscriptionName::new("My List"),
+                enabled: true,
+            }
+        );
+        assert_eq!(
+            Command::try_from(Request::ListBlocklists(crate::application::ipc::NoArgs {}))?,
+            Command::ListBlocklists
+        );
+
+        let bad = |url: &str, kind: &str, refresh: &str, name: &str| Request::AddBlocklist {
+            name: name.into(),
+            url: url.into(),
+            kind: kind.into(),
+            refresh: refresh.into(),
+        };
+        for request in [
+            bad("http://example.com/l", "hosts", "daily", "x"),
+            bad("https://127.0.0.1/l", "hosts", "daily", "x"),
+            bad("https://example.com/l", "bogus", "daily", "x"),
+            bad("https://example.com/l", "hosts", "bogus", "x"),
+            bad("https://example.com/l", "hosts", "daily", "  "),
+            Request::SetBlocklistEnabled {
+                name: String::new(),
+                enabled: false,
+            },
+            Request::RefreshBlocklist { name: " ".into() },
+        ] {
+            assert!(Command::try_from(request).is_err());
+        }
+        Ok(())
     }
 
     #[test]

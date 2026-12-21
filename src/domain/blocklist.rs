@@ -188,6 +188,33 @@ pub enum BlocklistKind {
     Nets,
 }
 
+impl BlocklistKind {
+    /// The word used on the wire and in the settings file.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hosts => "hosts",
+            Self::Domains => "domains",
+            Self::Ips => "ips",
+            Self::Nets => "nets",
+        }
+    }
+}
+
+impl FromStr for BlocklistKind {
+    type Err = DomainError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "hosts" => Ok(Self::Hosts),
+            "domains" => Ok(Self::Domains),
+            "ips" => Ok(Self::Ips),
+            "nets" => Ok(Self::Nets),
+            _ => Err(invalid("blocklist kind", "unknown kind")),
+        }
+    }
+}
+
 /// How often a subscription is refreshed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Refresh {
@@ -207,6 +234,29 @@ impl Refresh {
             Self::Hourly => 3600,
             Self::Daily => 86_400,
             Self::Weekly => 604_800,
+        }
+    }
+
+    /// The word used on the wire and in the settings file.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hourly => "hourly",
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+        }
+    }
+}
+
+impl FromStr for Refresh {
+    type Err = DomainError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "hourly" => Ok(Self::Hourly),
+            "daily" => Ok(Self::Daily),
+            "weekly" => Ok(Self::Weekly),
+            _ => Err(invalid("refresh interval", "unknown interval")),
         }
     }
 }
@@ -236,6 +286,25 @@ impl SubscriptionName {
 impl fmt::Display for SubscriptionName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0.as_str())
+    }
+}
+
+impl FromStr for SubscriptionName {
+    type Err = DomainError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let rule: RuleName = s.parse()?;
+        let canonical = Self(rule);
+        // A stored name must already be the slug `new` would produce; anything
+        // else could alias another subscription or a directory of the same name.
+        if canonical.as_str() == Self::new(canonical.as_str()).as_str() {
+            Ok(canonical)
+        } else {
+            Err(invalid(
+                "subscription name",
+                "not a canonical subscription slug",
+            ))
+        }
     }
 }
 
@@ -507,6 +576,18 @@ pub enum Topic {
     Fraud,
 }
 
+impl Topic {
+    /// The word used in wire DTOs.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Malware => "malware",
+            Self::Advertising => "advertising",
+            Self::Fraud => "fraud",
+        }
+    }
+}
+
 /// A well-known list offered as a suggestion; never subscribed automatically.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SuggestedList {
@@ -647,6 +728,33 @@ mod tests {
         assert!(
             SubscriptionName::new(&"x".repeat(500)).as_str().len() <= 128 - RULE_NAME_PREFIX.len()
         );
+    }
+
+    #[test]
+    fn wire_names_round_trip() -> R {
+        for kind in [
+            BlocklistKind::Hosts,
+            BlocklistKind::Domains,
+            BlocklistKind::Ips,
+            BlocklistKind::Nets,
+        ] {
+            assert_eq!(kind.as_str().parse::<BlocklistKind>()?, kind);
+        }
+        for refresh in [Refresh::Hourly, Refresh::Daily, Refresh::Weekly] {
+            assert_eq!(refresh.as_str().parse::<Refresh>()?, refresh);
+        }
+        assert!("x".parse::<BlocklistKind>().is_err());
+        assert!("x".parse::<Refresh>().is_err());
+        for name in ["My-List", "stevenblack-unified-hosts", "rule"] {
+            assert_eq!(name.parse::<SubscriptionName>()?.as_str(), name);
+        }
+        for bad in ["../x", "a b", "a/b", &"x".repeat(128)] {
+            assert!(bad.parse::<SubscriptionName>().is_err(), "{bad}");
+        }
+        assert_eq!(Topic::Malware.as_str(), "malware");
+        assert_eq!(Topic::Advertising.as_str(), "advertising");
+        assert_eq!(Topic::Fraud.as_str(), "fraud");
+        Ok(())
     }
 
     #[test]

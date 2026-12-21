@@ -9,7 +9,10 @@ use std::num::NonZeroU32;
 
 use thiserror::Error;
 
-use crate::application::ipc::{Request, Response, RuleDto, RuleListDto, SnapshotDto, code};
+use crate::application::blocklist_manage::NewBlocklist;
+use crate::application::ipc::{
+    BlocklistsDto, Request, Response, RuleDto, RuleListDto, SnapshotDto, code,
+};
 use crate::application::ipc_parse::Command;
 use crate::application::prompt_wire::prompt_view_to_dto;
 use crate::domain::blocklist::SubscriptionName;
@@ -88,10 +91,33 @@ pub trait ProfileCommands: Sync {
 
 /// Refreshes blocklist subscriptions.
 pub trait BlocklistCommands: Sync {
-    /// Fetch `name` again now.
+    /// Fetch `name` again now. Refreshing a disabled subscription is a no-op
+    /// that succeeds.
     fn refresh(
         &self,
         name: SubscriptionName,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+}
+
+/// Reads blocklist subscriptions.
+pub trait BlocklistQuery: Sync {
+    /// Every stored subscription plus the bundled suggestions.
+    fn blocklists(&self) -> impl Future<Output = Result<BlocklistsDto, CommandError>> + Send;
+}
+
+/// Adds blocklist subscriptions and enables or disables them.
+pub trait BlocklistAdmin: Sync {
+    /// Enable or disable `name`. Setting the state it already has is a no-op.
+    fn set_blocklist_enabled(
+        &self,
+        name: SubscriptionName,
+        enabled: bool,
+    ) -> impl Future<Output = Result<(), CommandError>> + Send;
+    /// Add a subscription, stored disabled until enabled. Adding the same name
+    /// with the same URL and kind again is a no-op.
+    fn add_blocklist(
+        &self,
+        entry: NewBlocklist,
     ) -> impl Future<Output = Result<(), CommandError>> + Send;
 }
 
@@ -126,6 +152,8 @@ pub trait Commands:
     + RuleCommands
     + ProfileCommands
     + BlocklistCommands
+    + BlocklistQuery
+    + BlocklistAdmin
     + SnapshotSource
     + RuleListSource
     + PromptViewSource
@@ -138,6 +166,8 @@ impl<T> Commands for T where
         + RuleCommands
         + ProfileCommands
         + BlocklistCommands
+        + BlocklistQuery
+        + BlocklistAdmin
         + SnapshotSource
         + RuleListSource
         + PromptViewSource
@@ -189,6 +219,14 @@ impl<C: Commands> Dispatcher<C> {
             Command::DeleteRule(name) => self.commands.delete(name).await,
             Command::SwitchProfile(name) => self.commands.switch(name).await,
             Command::RefreshBlocklist(name) => self.commands.refresh(name).await,
+            Command::ListBlocklists => match self.commands.blocklists().await {
+                Ok(dto) => return Response::Blocklists(dto),
+                Err(e) => Err(e),
+            },
+            Command::SetBlocklistEnabled { name, enabled } => {
+                self.commands.set_blocklist_enabled(name, enabled).await
+            }
+            Command::AddBlocklist(entry) => self.commands.add_blocklist(entry).await,
         };
         result.map_or_else(Response::from, |()| Response::Ok)
     }

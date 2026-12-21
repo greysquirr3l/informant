@@ -151,6 +151,26 @@ pub enum Request {
         /// Subscription name.
         name: String,
     },
+    /// List blocklist subscriptions and the bundled suggestions.
+    ListBlocklists(NoArgs),
+    /// Enable or disable a blocklist subscription.
+    SetBlocklistEnabled {
+        /// Subscription name.
+        name: String,
+        /// Target state.
+        enabled: bool,
+    },
+    /// Add a blocklist subscription (stored disabled until enabled).
+    AddBlocklist {
+        /// Display name; the agent canonicalises it to a slug.
+        name: String,
+        /// `https://` list URL.
+        url: String,
+        /// `hosts`, `domains`, `ips` or `nets`.
+        kind: String,
+        /// `hourly`, `daily` or `weekly`.
+        refresh: String,
+    },
     /// Stop filtering for a while.
     PauseFiltering {
         /// Minutes, at least one.
@@ -224,6 +244,7 @@ impl Request {
             Self::Snapshot(_)
                 | Self::SubscribeEvents(_)
                 | Self::ListRules(_)
+                | Self::ListBlocklists(_)
                 | Self::PromptView { .. }
         )
     }
@@ -241,6 +262,8 @@ pub enum Response {
     Rules(RuleListDto),
     /// Reply to [`Request::PromptView`].
     PromptView(PromptViewDto),
+    /// Reply to [`Request::ListBlocklists`].
+    Blocklists(BlocklistsDto),
     /// A live event, pushed after [`Request::SubscribeEvents`].
     Event(EventDto),
     /// The subscriber fell behind and was dropped: reconnect and re-read state.
@@ -418,6 +441,56 @@ pub struct SnapshotDto {
     pub rules: u64,
 }
 
+/// One subscription in [`BlocklistsDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlocklistDto {
+    /// Slug.
+    pub name: String,
+    /// `https://` list URL.
+    pub url: String,
+    /// `hosts`, `domains`, `ips` or `nets`.
+    pub kind: String,
+    /// `hourly`, `daily` or `weekly`.
+    pub refresh: String,
+    /// Unix seconds of the last successful fetch, if any.
+    pub last_fetched: Option<i64>,
+    /// Entries accepted at the last fetch.
+    pub entry_count: u32,
+    /// Whether the subscription is enabled.
+    pub enabled: bool,
+}
+
+/// One curated suggestion in [`BlocklistsDto`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlocklistSuggestionDto {
+    /// Display name.
+    pub name: String,
+    /// `https://` list URL.
+    pub url: String,
+    /// `hosts`, `domains`, `ips` or `nets`.
+    pub kind: String,
+    /// `hourly`, `daily` or `weekly`.
+    pub refresh: String,
+    /// One-line description.
+    pub description: String,
+    /// `malware`, `advertising` or `fraud`.
+    pub topic: String,
+    /// Always false: nothing is enabled without the user's action.
+    pub enabled_by_default: bool,
+}
+
+/// Reply body of [`Request::ListBlocklists`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlocklistsDto {
+    /// Stored subscriptions.
+    pub subscriptions: Vec<BlocklistDto>,
+    /// Curated suggestions, never enabled automatically.
+    pub suggestions: Vec<BlocklistSuggestionDto>,
+}
+
 /// A live connection event.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EventDto {
@@ -498,7 +571,79 @@ mod tests {
         assert!(!Request::subscribe_events().is_command());
         assert!(!Request::list_rules().is_command());
         assert!(!Request::prompt_view(1).is_command());
+        assert!(!Request::ListBlocklists(NoArgs {}).is_command());
         assert!(Request::PauseFiltering { minutes: 1 }.is_command());
+        assert!(
+            Request::SetBlocklistEnabled {
+                name: "x".into(),
+                enabled: false,
+            }
+            .is_command()
+        );
+        assert!(
+            Request::AddBlocklist {
+                name: "x".into(),
+                url: "https://example.com/l".into(),
+                kind: "hosts".into(),
+                refresh: "daily".into(),
+            }
+            .is_command()
+        );
+    }
+
+    #[test]
+    fn blocklist_requests_round_trip() -> R {
+        let requests = [
+            Request::ListBlocklists(NoArgs {}),
+            Request::RefreshBlocklist {
+                name: "My List".into(),
+            },
+            Request::SetBlocklistEnabled {
+                name: "My List".into(),
+                enabled: true,
+            },
+            Request::AddBlocklist {
+                name: "My List".into(),
+                url: "https://example.com/list.txt".into(),
+                kind: "hosts".into(),
+                refresh: "weekly".into(),
+            },
+        ];
+        for request in requests {
+            let env = Envelope::new(9, request);
+            let mut out = Vec::new();
+            encode_line(&env, &mut out)?;
+            let back: Envelope<Request> = serde_json::from_slice(&out)?;
+            assert_eq!(back, env);
+        }
+        let reply = Envelope::new(
+            4,
+            Response::Blocklists(BlocklistsDto {
+                subscriptions: vec![BlocklistDto {
+                    name: "My-List".into(),
+                    url: "https://example.com/list.txt".into(),
+                    kind: "hosts".into(),
+                    refresh: "daily".into(),
+                    last_fetched: Some(10),
+                    entry_count: 3,
+                    enabled: true,
+                }],
+                suggestions: vec![BlocklistSuggestionDto {
+                    name: "Suggested".into(),
+                    url: "https://example.com/s.txt".into(),
+                    kind: "domains".into(),
+                    refresh: "weekly".into(),
+                    description: "Example".into(),
+                    topic: "advertising".into(),
+                    enabled_by_default: false,
+                }],
+            }),
+        );
+        let mut out = Vec::new();
+        encode_line(&reply, &mut out)?;
+        let back: Envelope<Response> = serde_json::from_slice(&out)?;
+        assert_eq!(back, reply);
+        Ok(())
     }
 
     #[test]
