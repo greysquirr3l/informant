@@ -518,6 +518,12 @@ pub struct SettingsDto {
     pub history_max_age_days: u32,
     /// Default cadence for new blocklist subscriptions.
     pub blocklist_refresh: String,
+    /// Whether notification sounds play at all.
+    pub sound_alerts: bool,
+    /// Events that play a notification sound.
+    pub sound_events: Vec<String>,
+    /// Synthesized tone used for notification sounds.
+    pub sound_tone: String,
 }
 
 impl Default for SettingsDto {
@@ -534,6 +540,14 @@ impl Default for SettingsDto {
             history_max_rows: crate::application::settings::DEFAULT_HISTORY_MAX_ROWS,
             history_max_age_days: crate::application::settings::DEFAULT_HISTORY_MAX_AGE_DAYS,
             blocklist_refresh: crate::application::settings::DEFAULT_BLOCKLIST_REFRESH
+                .as_str()
+                .into(),
+            sound_alerts: crate::application::settings::DEFAULT_SOUND_ALERTS,
+            sound_events: crate::application::sound::DEFAULT_SOUND_EVENTS
+                .iter()
+                .map(|event| event.as_str().to_owned())
+                .collect(),
+            sound_tone: crate::application::sound::SoundTone::default()
                 .as_str()
                 .into(),
         }
@@ -573,6 +587,15 @@ pub struct SettingsUpdateDto {
     /// `hourly`, `daily` or `weekly`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocklist_refresh: Option<String>,
+    /// Whether notification sounds play at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_alerts: Option<bool>,
+    /// Events that play a notification sound; replaces the whole list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_events: Option<Vec<String>>,
+    /// `chime` or `blip`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound_tone: Option<String>,
 }
 
 /// Distinguish an absent field (`None`, handled by `#[serde(default)]`) from
@@ -924,6 +947,9 @@ mod tests {
                     history_max_rows: Some(1_000),
                     history_max_age_days: Some(7),
                     blocklist_refresh: Some("weekly".into()),
+                    sound_alerts: Some(true),
+                    sound_events: Some(vec!["prompt".into(), "allowed".into()]),
+                    sound_tone: Some("blip".into()),
                 },
             },
         );

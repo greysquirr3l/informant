@@ -5,7 +5,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,7 @@ use crate::adapters::secondary::daemon_link::{DaemonLinkAdapter, LinkLimits};
 use crate::adapters::secondary::network_manager::{NetworkError, connect_system_bus};
 use crate::adapters::secondary::notifier::DbusNotifier;
 use crate::adapters::secondary::profiles_store::ProfilesStore;
+use crate::adapters::secondary::sound::SoundPlayer;
 use crate::adapters::secondary::sqlite::{Mode as SqliteMode, SqliteStore};
 use crate::adapters::secondary::window_launcher::ChildWindowLauncher;
 use crate::application::ask_rule::{AskLimits, AskRule};
@@ -45,6 +46,7 @@ use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::RecordAlert;
 use crate::application::set_mode::{ModeCell, SetMode};
 use crate::application::settings::Settings;
+use crate::application::sound::SoundConfig;
 use crate::application::sync_config::SyncConfig;
 use crate::domain::prompt::{Decision, PromptLimits};
 use crate::domain::rule::Rule;
@@ -54,10 +56,11 @@ use super::clock::SystemClock;
 use super::config::{AgentConfig, AgentError};
 use super::core::{
     AgentCore, AgentLauncher, BlocklistControllerOf, CoreInner, Flow, FlowGateway,
-    ModeControllerOf, SharedLauncher, SharedNotifier, SilentEvents,
+    ModeControllerOf, SharedLauncher, SharedNotifier, SilentEvents, SoundGateway,
 };
 use super::history::{EventIngress, HistoryWriter, RetentionPolicy};
 use super::profiles::{AgentRuleLink, NetworkAutoSwitch, spawn_network_auto_switch};
+use super::sound::SoundAlerts;
 use super::state::{RecentDenied, lock};
 use super::tasks::{OwnedTask, spawn_periodic};
 
@@ -73,6 +76,8 @@ pub(crate) struct AgentServices<N, W> {
     pub(crate) notifier: Arc<N>,
     /// Window launcher shared by prompt and monitor opens.
     pub(crate) launcher: Arc<W>,
+    /// Explicit player command; `None` resolves the first player on `PATH`.
+    pub(crate) sound_command: Option<PathBuf>,
 }
 
 /// Where notification action signals come from.
@@ -162,7 +167,11 @@ pub(crate) async fn run_default(daemon_socket: &Path) -> Result<(), AgentError> 
         Ok(connection) => ActionWiring::Bus(connection.clone()),
         Err(error) => ActionWiring::Unavailable(error.to_string()),
     };
-    let services = AgentServices { notifier, launcher };
+    let services = AgentServices {
+        notifier,
+        launcher,
+        sound_command: None,
+    };
     let network_bus = connect_system_bus().await;
     run_with_listener(
         config,
@@ -216,6 +225,7 @@ where
     let retention = Arc::new(Mutex::new(RetentionPolicy::from_settings(&settings)));
     let (ingress, history) = open_history(&config, clock, Arc::clone(&retention)).await?;
     let flow = build_flow(&config, &services, clock, settings.prompt_limits());
+    let sound = build_sound(&config, &services, &settings);
     let (blocklists, scheduler) = build_blocklists(&config, &link, clock)?;
     let subscribers = Subscribers::new();
     let recent = RecentDenied::new();
@@ -247,6 +257,7 @@ where
             launcher: Arc::clone(&services.launcher),
             quit: Arc::clone(&quit),
             tray_refresh: refresh_tx,
+            sound: Arc::clone(&sound),
         }),
     };
     let silent = SilentEvents {
@@ -254,8 +265,9 @@ where
         subscribers: Arc::clone(&subscribers),
         recent,
         clock,
+        sound: Arc::clone(&sound),
     };
-    let gateway = ModeGateway::new(FlowGateway(Arc::clone(&flow)), cell.clone(), silent);
+    let gateway = build_gateway(&flow, cell.clone(), silent, &sound);
     let service = UiService::new(
         AskRule::new(gateway, clock, AskLimits::default()),
         IngestStats::new(core.clone()),
@@ -355,6 +367,12 @@ fn open_settings(config: &AgentConfig) -> Result<(ConfigFile, Settings), AgentEr
                             "settings named an unknown blocklist cadence; using daily"
                         );
                     }
+                    ConfigWarning::UnknownSoundTone(tone) => {
+                        warn!(tone, "settings named an unknown sound tone; using chime");
+                    }
+                    ConfigWarning::UnknownSoundEvent(event) => {
+                        warn!(event, "settings named an unknown sound event; ignoring it");
+                    }
                 }
             }
             settings
@@ -401,6 +419,48 @@ async fn open_history(
     let ingress = EventIngress::new();
     let writer = HistoryWriter::spawn(store, Arc::clone(&ingress), clock, retention);
     Ok((ingress, writer))
+}
+
+/// Build the shared sound gate for this agent's runtime directory.
+fn build_sound<N, W>(
+    config: &AgentConfig,
+    services: &AgentServices<N, W>,
+    settings: &Settings,
+) -> Arc<SoundAlerts> {
+    let sound_dir = config
+        .ipc_socket
+        .parent()
+        .map_or_else(|| PathBuf::from("/tmp/informant"), Path::to_path_buf);
+    let player = services.sound_command.as_ref().map_or_else(
+        || SoundPlayer::from_env(sound_dir.clone()),
+        |command| SoundPlayer::with_command(sound_dir.clone(), command.clone()),
+    );
+    SoundAlerts::new(SoundConfig::from_settings(settings), player)
+}
+
+/// Wire the gateway that answers `AskRule`.
+///
+/// The prompt tone decorates the prompt flow rather than the mode gateway, so
+/// it means "a prompt was raised": a silent mode answers without a prompt and
+/// plays its verdict tone instead.
+fn build_gateway<N, W>(
+    flow: &Arc<Flow<N, W>>,
+    cell: ModeCell,
+    silent: SilentEvents,
+    sound: &Arc<SoundAlerts>,
+) -> ModeGateway<SoundGateway<FlowGateway<N, W>>, SilentEvents>
+where
+    N: Notifier + Send + Sync + 'static,
+    W: AgentLauncher + Send + Sync + 'static,
+{
+    ModeGateway::new(
+        SoundGateway {
+            inner: FlowGateway(Arc::clone(flow)),
+            sound: Arc::clone(sound),
+        },
+        cell,
+        silent,
+    )
 }
 
 fn build_flow<N, W>(

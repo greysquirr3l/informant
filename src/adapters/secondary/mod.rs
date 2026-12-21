@@ -10,5 +10,6 @@ pub mod geoip;
 pub mod network_manager;
 pub mod notifier;
 pub mod profiles_store;
+pub mod sound;
 pub mod sqlite;
 pub mod window_launcher;

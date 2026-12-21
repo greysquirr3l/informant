@@ -103,6 +103,12 @@ fn settings_document_paints_every_section_and_control_label() -> R {
         "Pause filtering",
         "Prompts",
         "Prompt timeout",
+        "Sounds",
+        "Sound alerts",
+        "Sound events",
+        "Tone",
+        "Chime",
+        "Blip",
         "History",
         "Maximum rows",
         "Maximum age",
@@ -140,6 +146,9 @@ fn render_body_covers_every_control() {
         "name=\"history_max_rows\"",
         "name=\"history_max_age_days\"",
         "data-refresh=",
+        "data-sound-alerts=",
+        "data-sound-event=",
+        "data-tone=",
     ];
     assert_eq!(selectors.len(), Control::ALL.len());
     for selector in selectors {

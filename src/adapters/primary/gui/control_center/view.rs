@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use crate::application::activity_chart::{ActivityData, ActivityVm, Bucket, SelectionVm};
 use crate::application::control_center::{
     AppRowVm, DayTotals, active_profile_label, blocklist_toggle, denied_badge_label, filter_toggle,
-    profile_rows, tiles_vm, version_label,
+    profile_rows, sound_toggle, tiles_vm, version_label,
 };
 use crate::application::ipc::{BlocklistDto, DeniedDto, ProfileDto, SnapshotDto, mode};
 
@@ -31,6 +31,7 @@ const SYMBOLS: &str = "<svg width=\"0\" height=\"0\" style=\"position:absolute\"
 <symbol id=\"cc-filter\" viewBox=\"0 0 24 24\"><path d=\"M4 5h16l-6 8v6l-4-2v-4z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></symbol>\
 <symbol id=\"cc-block\" viewBox=\"0 0 24 24\"><path d=\"M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M9 12h6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></symbol>\
 <symbol id=\"cc-chev\" viewBox=\"0 0 24 24\"><path d=\"M6 9l6 6 6-6\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></symbol>\
+<symbol id=\"cc-sound\" viewBox=\"0 0 24 24\"><path d=\"M4 9v6h4l5 4V5l-5 4H4z\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linejoin=\"round\"/><path d=\"M16 9a4.5 4.5 0 010 6M19 6a8.5 8.5 0 010 12\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\"/></symbol>\
 </svg>";
 
 /// Everything the popover paints, independent of GPUI and I/O.
@@ -141,6 +142,21 @@ fn top_row(ui: &UiState) -> String {
     } else {
         "Switch active profile"
     };
+    let sound = sound_toggle(
+        ui.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.settings.sound_alerts),
+    );
+    let sound_class = if sound.on {
+        "cc-toggle is-on"
+    } else {
+        "cc-toggle"
+    };
+    let sound_title = if offline {
+        "Agent state unavailable"
+    } else {
+        sound.title.as_str()
+    };
     let blocklists = blocklist_toggle(&ui.blocklists);
     let block_class = if blocklists.on {
         "cc-toggle is-on"
@@ -162,6 +178,7 @@ fn top_row(ui: &UiState) -> String {
     format!(
         "<div class=\"cc-top\">\
 <button id=\"cc-filter\" class=\"{filter_class}\" type=\"button\" aria-pressed=\"{}\"{} title=\"{}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#cc-filter\"/></svg><span>{}</span></button>\
+<button id=\"cc-sound\" class=\"{sound_class}\" type=\"button\" aria-pressed=\"{}\"{} title=\"{}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#cc-sound\"/></svg><span>Sound</span></button>\
 <div class=\"cc-profile-wrap\"><button id=\"cc-profile\" class=\"cc-profile\" type=\"button\" popovertarget=\"cc-profile-menu\" style=\"anchor-name: --cc-profile\" aria-label=\"Active Profile\"{} title=\"{}\"><span class=\"cc-profile-k\">Active Profile</span><span class=\"cc-profile-v\">{profile_label}</span></button></div>\
 <button id=\"cc-blocklists\" class=\"{block_class}\" type=\"button\" aria-pressed=\"{}\"{} title=\"{}\"><svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><use href=\"#cc-block\"/></svg><span>Blocklists</span><span class=\"cc-toggle-state\">{block_state}</span></button>\
 </div>",
@@ -169,6 +186,9 @@ fn top_row(ui: &UiState) -> String {
         disabled_attr(offline),
         escape_html(filter_title),
         filter.label,
+        bool_attr(sound.on),
+        disabled_attr(offline),
+        escape_html(sound_title),
         disabled_attr(offline || profiles.is_empty()),
         escape_html(profile_title),
         bool_attr(blocklists.on),

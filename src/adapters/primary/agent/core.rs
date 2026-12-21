@@ -24,6 +24,7 @@ use crate::application::prompt_notify::{NotificationId, NotificationSpec, Notifi
 use crate::application::record_alert::AlertRecord;
 use crate::application::record_event::NewEvent;
 use crate::application::set_mode::ModeCell;
+use crate::application::sound::SoundEvent;
 use crate::domain::connection::{Connection, EventRow};
 use crate::domain::prompt::{Decision, PromptId};
 use crate::domain::rule::Rule;
@@ -33,6 +34,7 @@ use crate::domain::value::Verdict;
 use super::clock::SystemClock;
 use super::history::{EventIngress, RetentionPolicy};
 use super::profiles::AgentRuleLink;
+use super::sound::SoundAlerts;
 use super::state::{RecentDenied, event_dto};
 
 /// `ModeController` over the concrete agent adapters.
@@ -133,6 +135,34 @@ where
     }
 }
 
+/// A [`PromptGateway`] that triggers the prompt sound, then delegates to the
+/// prompt flow.
+///
+/// It decorates the flow rather than the mode gateway on purpose: a silent
+/// mode answers without raising a prompt, and that decision plays its verdict
+/// tone instead.
+pub(crate) struct SoundGateway<G> {
+    /// The gateway that answers or prompts.
+    pub(crate) inner: G,
+    /// Shared sound gate.
+    pub(crate) sound: Arc<SoundAlerts>,
+}
+
+impl<G> std::fmt::Debug for SoundGateway<G> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SoundGateway").finish_non_exhaustive()
+    }
+}
+
+impl<G: crate::application::ask_rule::PromptGateway> crate::application::ask_rule::PromptGateway
+    for SoundGateway<G>
+{
+    fn ask(&self, conn: Connection) -> impl Future<Output = Decision> + Send {
+        self.sound.trigger(SoundEvent::Prompt);
+        self.inner.ask(conn)
+    }
+}
+
 /// Records silently decided connections with `decided_by = silent`.
 #[derive(Debug, Clone)]
 pub(crate) struct SilentEvents {
@@ -144,6 +174,8 @@ pub(crate) struct SilentEvents {
     pub(crate) recent: Arc<RecentDenied>,
     /// Wall clock.
     pub(crate) clock: SystemClock,
+    /// Shared sound gate.
+    pub(crate) sound: Arc<SoundAlerts>,
 }
 
 impl SilentRecorder for SilentEvents {
@@ -158,6 +190,7 @@ impl SilentRecorder for SilentEvents {
         if decision.verdict != Verdict::Allow {
             self.recent.push(conn);
         }
+        self.sound.play_verdict(decision.verdict);
         self.subscribers.publish(event_dto(&event));
         self.ingress.push(event);
     }
@@ -210,6 +243,8 @@ where
     pub(crate) quit: Arc<Notify>,
     /// Wake the tray refresh task after a state change.
     pub(crate) tray_refresh: mpsc::Sender<()>,
+    /// Notification-sound gate.
+    pub(crate) sound: Arc<SoundAlerts>,
 }
 
 impl<N, W> std::fmt::Debug for CoreInner<N, W>

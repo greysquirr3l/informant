@@ -26,6 +26,7 @@ use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::{AlertLevel, AlertRecord, AlertSink};
 use crate::application::record_event::NewEvent;
 use crate::application::settings::{Settings, SettingsPatch, SettingsStore};
+use crate::application::sound::SoundConfig;
 use crate::application::sync_config::{ConfigSink, DaemonSnapshot, MAX_RULES};
 use crate::application::tray_menu::{ActionId, TrayCommands};
 use crate::domain::blocklist::SubscriptionName;
@@ -177,6 +178,9 @@ where
             .map_err(|error| failed(&error))?;
         self.inner.flow.set_limits(next.prompt_limits());
         *lock(&self.inner.retention) = RetentionPolicy::from_settings(&next);
+        self.inner
+            .sound
+            .set_config(SoundConfig::from_settings(&next));
         self.refresh_tray();
         Ok(next.to_dto(self.inner.cell.get(), cfg!(feature = "geoip")))
     }
@@ -524,6 +528,7 @@ where
                 let connection = connection_from_row(&event.row, event.uid);
                 self.inner.recent.push(&connection);
             }
+            self.inner.sound.play_verdict(event.row.verdict);
             self.inner.subscribers.publish(event_dto(&event));
             self.inner.ingress.push(event);
         }

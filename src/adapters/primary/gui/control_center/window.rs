@@ -19,9 +19,9 @@ use crate::adapters::primary::gui::theme::{Theme, ThemeMode};
 use crate::application::activity_chart::ActivityVm;
 use crate::application::control_center::{
     AppRowVm, blocklist_toggle, clamp_span, deactivation_closes, filter_toggle, key_closes,
-    span_bounds,
+    sound_toggle, span_bounds,
 };
-use crate::application::ipc::Request;
+use crate::application::ipc::{Request, SettingsUpdateDto};
 
 /// Most outstanding background command tasks retained at once.
 const MAX_TASKS: usize = 8;
@@ -225,6 +225,11 @@ impl ControlCenterWindow {
                     cx,
                 )?;
                 page.on_click(
+                    "#cc-sound",
+                    on_click_state(weak.clone(), Self::toggle_sound),
+                    cx,
+                )?;
+                page.on_click(
                     "#cc-blocklists",
                     on_click_state(weak.clone(), Self::toggle_blocklists),
                     cx,
@@ -392,6 +397,25 @@ impl ControlCenterWindow {
             None,
             cx,
         );
+    }
+
+    pub(super) fn toggle_sound(&mut self, cx: &Context<'_, Self>) {
+        let Some(snapshot) = self.ui.snapshot.as_ref() else {
+            return;
+        };
+        let next = sound_toggle(snapshot.settings.sound_alerts).next;
+        let settings = SettingsUpdateDto {
+            sound_alerts: Some(next),
+            ..SettingsUpdateDto::default()
+        };
+        let socket = self.socket.clone();
+        let task = cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move { client::send_settings(&socket, settings) })
+                .await;
+            let _ = this.update(cx, |state, cx| state.on_command(outcome, None, cx));
+        });
+        self.keep_task(task);
     }
 
     pub(super) fn toggle_blocklists(&mut self, cx: &Context<'_, Self>) {

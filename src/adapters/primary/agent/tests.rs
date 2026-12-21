@@ -6,7 +6,8 @@
 
 use std::error::Error;
 use std::io;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -175,6 +176,7 @@ struct Harness {
     config: AgentConfig,
     notifier: Arc<FakeNotifier>,
     launcher: Arc<FakeLauncher>,
+    sound_log: PathBuf,
     signals: mpsc::Sender<RawSignal>,
     shutdown: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<Result<(), super::config::AgentError>>>,
@@ -202,10 +204,25 @@ impl Harness {
         };
         let notifier = FakeNotifier::new();
         let launcher = Arc::new(FakeLauncher::default());
+        // A fake player records the WAV path it was asked to play, so no real
+        // audio device is touched and counts are exact.
+        let scripts = dir.path().join("scripts");
+        std::fs::create_dir(&scripts)?;
+        let sound_log = scripts.join("sound.log");
+        let fake_player = scripts.join("fake-player");
+        std::fs::write(
+            &fake_player,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$1\" >> {:?}\n",
+                sound_log.display().to_string()
+            ),
+        )?;
+        std::fs::set_permissions(&fake_player, std::fs::Permissions::from_mode(0o755))?;
         let (signals, signal_rx) = mpsc::channel::<RawSignal>(16);
         let services = AgentServices {
             notifier: Arc::clone(&notifier),
             launcher: Arc::clone(&launcher),
+            sound_command: Some(fake_player),
         };
         let (shutdown, shutdown_rx) = oneshot::channel::<()>();
         let stream: Pin<Box<dyn Stream<Item = RawSignal> + Send + 'static>> =
@@ -229,10 +246,27 @@ impl Harness {
             config,
             notifier,
             launcher,
+            sound_log,
             signals,
             shutdown: Some(shutdown),
             task: Some(task),
         })
+    }
+
+    fn sound_paths(&self) -> Result<Vec<String>, String> {
+        match std::fs::read_to_string(&self.sound_log) {
+            Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn clear_sound_log(&self) -> Result<(), String> {
+        match std::fs::remove_file(&self.sound_log) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     async fn wait_ready(&mut self) -> R {
@@ -606,6 +640,9 @@ async fn agent_ipc_updates_settings_and_persists_them() -> R {
     assert_eq!(snapshot.settings.prompt_timeout_secs, 30);
     assert_eq!(snapshot.settings.theme, "system");
     assert_eq!(snapshot.settings.blocklist_refresh, "daily");
+    assert!(!snapshot.settings.sound_alerts);
+    assert_eq!(snapshot.settings.sound_events, vec!["prompt", "denied"]);
+    assert_eq!(snapshot.settings.sound_tone, "chime");
 
     let reply = peer
         .request(
@@ -620,6 +657,9 @@ async fn agent_ipc_updates_settings_and_persists_them() -> R {
                     history_max_rows: Some(1_000),
                     history_max_age_days: Some(7),
                     blocklist_refresh: Some("weekly".into()),
+                    sound_alerts: Some(true),
+                    sound_events: Some(vec!["prompt".into(), "allowed".into()]),
+                    sound_tone: Some("blip".into()),
                 },
             },
         )
@@ -635,6 +675,9 @@ async fn agent_ipc_updates_settings_and_persists_them() -> R {
     assert_eq!(saved.history_max_rows, 1_000);
     assert_eq!(saved.history_max_age_days, 7);
     assert_eq!(saved.blocklist_refresh, "weekly");
+    assert!(saved.sound_alerts);
+    assert_eq!(saved.sound_events, vec!["prompt", "allowed"]);
+    assert_eq!(saved.sound_tone, "blip");
 
     let snapshot = ipc_snapshot(&mut peer, 3).await?;
     assert_eq!(snapshot.settings, saved);
@@ -646,6 +689,8 @@ async fn agent_ipc_updates_settings_and_persists_them() -> R {
     assert_eq!(stored.prompt_timeout_secs, 45);
     assert_eq!(stored.theme, ThemeSetting::Light);
     assert_eq!(stored.geoip_database.as_deref(), Some("/home/u/Geo.mmdb"));
+    assert!(stored.sound_alerts);
+    assert_eq!(stored.sound_tone.as_str(), "blip");
     assert_eq!(file.load()?.mode, ModeSetting::Alert);
 
     // Clearing reduce_motion removes the key; out-of-range values are refused
@@ -912,6 +957,307 @@ async fn stopping_the_agent_releases_sockets_and_flushes_history() -> R {
             .map(crate::domain::value::RuleName::as_str),
         Some("allow-curl")
     );
+    Ok(())
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one end-to-end flow covers enable, prompt, disable and silence in order"
+)]
+async fn agent_plays_prompt_sound_once_when_enabled_and_none_when_disabled() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let enabled = peer
+        .request(
+            1,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    sound_alerts: Some(true),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(
+        matches!(&enabled, Response::Settings(settings) if settings.sound_alerts),
+        "{enabled:?}"
+    );
+
+    let mut client = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    client
+        .subscribe(pb::ClientConfig {
+            name: "host".into(),
+            config: "{\"DefaultAction\":\"deny\"}".into(),
+            rules: vec![wire_rule()],
+            ..pb::ClientConfig::default()
+        })
+        .await?;
+    let mut asker = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let ask = tokio::spawn(async move {
+        asker
+            .ask_rule(wire_conn())
+            .await
+            .map(tonic::Response::into_inner)
+    });
+    wait_until(|| h.notifier.shown_len() > 0).await?;
+    wait_until(|| h.sound_paths().is_ok_and(|paths| !paths.is_empty())).await?;
+    let shown = h.notifier.shown()?;
+    let (id, _) = shown.first().ok_or("notification shown")?;
+    h.signals
+        .send(RawSignal::Action(
+            id.0,
+            ActionKey::AllowAlways.as_str().to_owned(),
+        ))
+        .await?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), ask).await???;
+    let paths = h
+        .sound_paths()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    assert_eq!(
+        paths.len(),
+        1,
+        "expected exactly one prompt sound: {paths:?}"
+    );
+    let wav = paths.first().ok_or("sound path")?;
+    assert!(wav.ends_with("sound-chime.wav"), "{wav}");
+    let sound_dir = h
+        .config
+        .ipc_socket
+        .parent()
+        .ok_or("runtime informant dir")?;
+    assert_eq!(Path::new(wav), sound_dir.join("sound-chime.wav"));
+    assert!(Path::new(wav).exists());
+
+    // Turning sounds off through the same IPC key silences the next prompt.
+    let disabled = peer
+        .request(
+            2,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    sound_alerts: Some(false),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(
+        matches!(&disabled, Response::Settings(settings) if !settings.sound_alerts),
+        "{disabled:?}"
+    );
+    h.clear_sound_log()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    let mut asker = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let ask = tokio::spawn(async move {
+        asker
+            .ask_rule(wire_conn())
+            .await
+            .map(tonic::Response::into_inner)
+    });
+    wait_until(|| h.notifier.shown_len() > 1).await?;
+    let shown = h.notifier.shown()?;
+    let (id, _) = shown.last().ok_or("second notification")?;
+    h.signals
+        .send(RawSignal::Action(
+            id.0,
+            ActionKey::AllowAlways.as_str().to_owned(),
+        ))
+        .await?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), ask).await???;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let paths = h
+        .sound_paths()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    assert!(
+        paths.is_empty(),
+        "disabled sounds must stay silent: {paths:?}"
+    );
+    h.stop().await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_plays_one_denied_sound_per_burst_and_honours_event_selection() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let reply = peer
+        .request(
+            1,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    sound_alerts: Some(true),
+                    sound_events: Some(vec!["denied".into()]),
+                    sound_tone: Some("blip".into()),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(
+        matches!(&reply, Response::Settings(settings) if settings.sound_tone == "blip" && settings.sound_events == ["denied"]),
+        "{reply:?}"
+    );
+    let mut client = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let denied_event = || pb::Event {
+        connection: Some(wire_conn()),
+        rule: Some(pb::Rule {
+            name: "deny-curl".into(),
+            action: "deny".into(),
+            ..pb::Rule::default()
+        }),
+        unixnano: 1_700_000_000_000_000_000,
+        ..pb::Event::default()
+    };
+    client
+        .ping(pb::PingRequest {
+            id: 5,
+            stats: Some(pb::Statistics {
+                rules: 1,
+                connections: 2,
+                dropped: 2,
+                events: vec![denied_event(), denied_event()],
+                ..pb::Statistics::default()
+            }),
+        })
+        .await?;
+    wait_until(|| h.sound_paths().is_ok_and(|paths| !paths.is_empty())).await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let paths = h
+        .sound_paths()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    assert_eq!(paths.len(), 1, "a burst must play one sound: {paths:?}");
+    assert!(
+        paths
+            .first()
+            .is_some_and(|path| path.ends_with("sound-blip.wav")),
+        "{paths:?}"
+    );
+
+    // Allowed sounds are off by default, and an event outside sound_events
+    // stays silent even with alerts on.
+    h.clear_sound_log()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    let allowed_event = pb::Event {
+        connection: Some(wire_conn()),
+        rule: Some(pb::Rule {
+            name: "allow-curl".into(),
+            action: "allow".into(),
+            ..pb::Rule::default()
+        }),
+        unixnano: 1_700_000_001_000_000_000,
+        ..pb::Event::default()
+    };
+    client
+        .ping(pb::PingRequest {
+            id: 6,
+            stats: Some(pb::Statistics {
+                rules: 1,
+                connections: 1,
+                accepted: 1,
+                events: vec![allowed_event],
+                ..pb::Statistics::default()
+            }),
+        })
+        .await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let paths = h
+        .sound_paths()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    assert!(paths.is_empty(), "allowed must not sound here: {paths:?}");
+    h.stop().await??;
+    Ok(())
+}
+
+/// A silent mode answers without raising a prompt, so the prompt tone must
+/// stay silent and the verdict tone must play instead.
+#[tokio::test]
+async fn silent_mode_never_plays_the_prompt_tone() -> R {
+    let mut h = Harness::start()?;
+    h.wait_ready().await?;
+    let mut peer = IpcPeer::connect(&h.config.ipc_socket).await?;
+    let reply = peer
+        .request(
+            1,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    sound_alerts: Some(true),
+                    sound_events: Some(vec!["prompt".into()]),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(
+        matches!(&reply, Response::Settings(settings) if settings.sound_events == ["prompt"]),
+        "{reply:?}"
+    );
+    let mode_reply = peer
+        .request(
+            2,
+            Request::SetMode {
+                mode: mode::SILENT_DENY.into(),
+            },
+        )
+        .await?;
+    assert_eq!(mode_reply, Response::Ok);
+
+    let mut client = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    client
+        .subscribe(pb::ClientConfig {
+            name: "host".into(),
+            config: "{\"DefaultAction\":\"deny\"}".into(),
+            rules: vec![wire_rule()],
+            ..pb::ClientConfig::default()
+        })
+        .await?;
+    let mut asker = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let _ = asker
+        .ask_rule(wire_conn())
+        .await
+        .map(tonic::Response::into_inner)?;
+    assert_eq!(h.notifier.shown_len(), 0, "silent deny raises no prompt");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let paths = h
+        .sound_paths()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    assert!(
+        paths.is_empty(),
+        "no prompt was raised, so no prompt tone: {paths:?}"
+    );
+
+    // The same silent decision plays its verdict tone once the event is on.
+    let reply = peer
+        .request(
+            3,
+            Request::UpdateSettings {
+                settings: SettingsUpdateDto {
+                    sound_events: Some(vec!["denied".into()]),
+                    ..SettingsUpdateDto::default()
+                },
+            },
+        )
+        .await?;
+    assert!(matches!(&reply, Response::Settings(_)), "{reply:?}");
+    let mut asker = UiClient::new(connect_grpc(&h.config.daemon_socket).await?);
+    let _ = asker
+        .ask_rule(wire_conn())
+        .await
+        .map(tonic::Response::into_inner)?;
+    wait_until(|| h.sound_paths().is_ok_and(|paths| !paths.is_empty())).await?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let paths = h
+        .sound_paths()
+        .map_err(|e| -> Box<dyn Error> { e.into() })?;
+    assert_eq!(paths.len(), 1, "one verdict tone: {paths:?}");
+    assert!(
+        paths
+            .first()
+            .is_some_and(|path| path.ends_with("sound-chime.wav")),
+        "{paths:?}"
+    );
+    h.stop().await??;
     Ok(())
 }
 

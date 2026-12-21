@@ -233,6 +233,7 @@ fn headless_render_paints_controls_activity_and_denied_rows() -> R {
     let painted = painted_text(&html, (360.0, 1200.0))?.join("\n");
     for expected in [
         "Filtering",
+        "Sound",
         "Active Profile",
         "Office",
         "Blocklists",
@@ -297,6 +298,22 @@ fn labels_are_escaped_and_initial_controls_are_disabled() -> R {
         "{html}"
     );
     assert!(!html.contains("<img src=x>"), "{html}");
+
+    let with_sound = view::render_body(&fixture(false)?, "0.1.0");
+    assert!(with_sound.contains("id=\"cc-sound\""), "{with_sound}");
+    assert!(
+        with_sound.contains("aria-pressed=\"false\""),
+        "{with_sound}"
+    );
+    let mut enabled = fixture(false)?;
+    if let Some(snapshot) = enabled.snapshot.as_mut() {
+        snapshot.settings.sound_alerts = true;
+    }
+    let on = view::render_body(&enabled, "0.1.0");
+    assert!(
+        on.contains("id=\"cc-sound\" class=\"cc-toggle is-on\""),
+        "{on}"
+    );
 
     let initial = view::render_body(&UiState::initial(), "0.1.0");
     assert!(initial.contains("Reading history…"), "{initial}");

@@ -12,6 +12,7 @@ use crate::adapters::primary::gui::theme::ThemeMode;
 use crate::application::set_mode::ModeSetting;
 use crate::application::settings::{Settings, ThemeSetting};
 use crate::application::settings_view::SettingsFields;
+use crate::application::sound::{SoundEvent, SoundTone};
 use crate::domain::blocklist::Refresh;
 
 /// Escapes text for an HTML text node or a double-quoted attribute.
@@ -253,6 +254,56 @@ fn blocklists_card(settings: &Settings) -> String {
     )
 }
 
+fn event_switch(event: SoundEvent, on: bool) -> String {
+    format!(
+        "<span class=\"s-event\"><span class=\"s-event-label\">{}</span><label class=\"switch s-sound-event\" data-sound-event=\"{}\" aria-label=\"Play a sound on {}\"><input type=\"checkbox\"{}><span class=\"thumb\"><svg viewBox=\"0 0 24 24\"><path d=\"M5 12l5 5 9-9\"/></svg></span></label></span>",
+        escape_html(event.label()),
+        event.as_str(),
+        escape_html(event.label()),
+        checked(on),
+    )
+}
+
+fn sounds_card(settings: &Settings) -> String {
+    let alerts = switch_toggle(
+        "s-sound-alerts",
+        "sound-alerts",
+        !settings.sound_alerts,
+        settings.sound_alerts,
+        "Play notification sounds",
+    );
+    let mut events = String::from("<div class=\"s-events\">");
+    for event in SoundEvent::ALL {
+        events.push_str(&event_switch(event, settings.sound_events.contains(&event)));
+    }
+    events.push_str("</div>");
+    let tone = radio_group(
+        "sound_tone",
+        "s-tone",
+        "tone",
+        "Notification tone",
+        &SoundTone::ALL.map(|tone| (tone.as_str(), tone.label(), settings.sound_tone == tone)),
+    );
+    format!(
+        "<section class=\"s-card\"><h2>Sounds</h2>{}{}{}</section>",
+        row(
+            "Sound alerts",
+            "Play a short synthesized tone from the agent when selected events occur.",
+            &alerts,
+        ),
+        row(
+            "Sound events",
+            "Which network events play the tone; Allowed is off by default because it is noisy.",
+            &events,
+        ),
+        row(
+            "Tone",
+            "The synthesized tone used for every selected event.",
+            &tone,
+        ),
+    )
+}
+
 fn geoip_card(settings: &Settings, geoip_enabled: bool) -> String {
     let fields = SettingsFields::from_settings(settings);
     let control = field(
@@ -342,6 +393,7 @@ pub(super) fn render_body(
     html.push_str("<form id=\"settings-form\" class=\"s-form\" novalidate>");
     html.push_str(&filtering_card(settings, now_secs));
     html.push_str(&prompts_card(settings));
+    html.push_str(&sounds_card(settings));
     html.push_str(&history_card(settings));
     html.push_str(&blocklists_card(settings));
     html.push_str(&geoip_card(settings, geoip_enabled));

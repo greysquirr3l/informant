@@ -12,6 +12,7 @@ use crate::application::profiles::parse_connection_id;
 use crate::application::settings::{
     MAX_HISTORY_ROWS, MAX_PROMPT_TIMEOUT_SECS, SettingsPatch, ThemeSetting,
 };
+use crate::application::sound::{SoundEvent, SoundTone};
 use crate::domain::blocklist::{Refresh, SubscriptionName};
 use crate::domain::profile::ProfileName;
 use crate::domain::prompt::{Decision, Mode, PromptId};
@@ -160,6 +161,31 @@ fn parse_settings_patch(dto: &SettingsUpdateDto) -> Result<SettingsPatch, Domain
                 .map_err(|_| invalid("blocklist_refresh", "unknown refresh cadence"))
         })
         .transpose()?;
+    let sound_tone = dto
+        .sound_tone
+        .as_deref()
+        .map(|text| {
+            text.parse::<SoundTone>()
+                .map_err(|_| invalid("sound_tone", "unknown sound tone"))
+        })
+        .transpose()?;
+    let sound_events = dto
+        .sound_events
+        .as_ref()
+        .map(|list| {
+            let mut events = Vec::with_capacity(list.len());
+            for text in list {
+                let event = text
+                    .parse::<SoundEvent>()
+                    .map_err(|_| invalid("sound_events", "unknown sound event"))?;
+                if events.contains(&event) {
+                    return Err(invalid("sound_events", "must not repeat an event"));
+                }
+                events.push(event);
+            }
+            Ok(events)
+        })
+        .transpose()?;
     if let Some(secs) = dto.prompt_timeout_secs
         && !(1..=MAX_PROMPT_TIMEOUT_SECS).contains(&secs)
     {
@@ -195,6 +221,9 @@ fn parse_settings_patch(dto: &SettingsUpdateDto) -> Result<SettingsPatch, Domain
         history_max_rows: dto.history_max_rows,
         history_max_age_days: dto.history_max_age_days,
         blocklist_refresh,
+        sound_alerts: dto.sound_alerts,
+        sound_events,
+        sound_tone,
     };
     if patch.is_empty() {
         return Err(invalid("settings", "no settings to change"));
@@ -570,6 +599,47 @@ mod tests {
             })
             .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn sound_settings_parse_and_reject_unknown_values() -> R {
+        let parsed = Command::try_from(Request::UpdateSettings {
+            settings: SettingsUpdateDto {
+                sound_alerts: Some(true),
+                sound_events: Some(vec!["prompt".into(), "allowed".into()]),
+                sound_tone: Some("blip".into()),
+                ..SettingsUpdateDto::default()
+            },
+        })?;
+        match parsed {
+            Command::UpdateSettings(patch) => {
+                assert_eq!(patch.sound_alerts, Some(true));
+                assert_eq!(
+                    patch.sound_events,
+                    Some(vec![SoundEvent::Prompt, SoundEvent::Allowed])
+                );
+                assert_eq!(patch.sound_tone, Some(SoundTone::Blip));
+            }
+            other => return Err(format!("expected settings update, got {other:?}").into()),
+        }
+        for settings in [
+            SettingsUpdateDto {
+                sound_tone: Some("gong".into()),
+                ..SettingsUpdateDto::default()
+            },
+            SettingsUpdateDto {
+                sound_events: Some(vec!["bells".into()]),
+                ..SettingsUpdateDto::default()
+            },
+            SettingsUpdateDto {
+                sound_events: Some(vec!["prompt".into(), "prompt".into()]),
+                ..SettingsUpdateDto::default()
+            },
+        ] {
+            let request = Request::UpdateSettings { settings };
+            assert!(Command::try_from(request).is_err());
+        }
         Ok(())
     }
 }

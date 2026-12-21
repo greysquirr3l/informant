@@ -13,7 +13,8 @@ use crate::application::control_center::{
     APP_ROW_CAP, AppRowVm, DayTotals, app_rows, initial_span, span_bounds,
 };
 use crate::application::ipc::{
-    BlocklistsDto, DeniedListDto, NoArgs, ProfilesDto, Request, Response, SnapshotDto,
+    BlocklistsDto, DeniedListDto, NoArgs, ProfilesDto, Request, Response, SettingsUpdateDto,
+    SnapshotDto,
 };
 use crate::application::record_event::StoreError;
 
@@ -135,6 +136,18 @@ pub(super) fn fetch_state(socket: &Path) -> AgentState {
         profiles,
         blocklists,
         denied,
+    }
+}
+
+/// Send one settings update and require the stored settings reply.
+pub(super) fn send_settings(socket: &Path, settings: SettingsUpdateDto) -> Result<(), String> {
+    let mut client =
+        AgentClient::connect_with_timeout(socket, UI_TIMEOUT).map_err(|e| e.to_string())?;
+    match client.request(&Request::UpdateSettings { settings }) {
+        Ok(Response::Settings(_)) => Ok(()),
+        Ok(Response::Error { code, message }) => Err(format!("{code}: {message}")),
+        Ok(other) => Err(format!("unexpected reply: {other:?}")),
+        Err(error) => Err(error.to_string()),
     }
 }
 

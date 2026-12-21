@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use crate::application::ipc::SettingsDto;
 use crate::application::set_mode::{ConfigError, ModeSetting};
+use crate::application::sound::{DEFAULT_SOUND_EVENTS, SoundEvent, SoundTone};
 use crate::domain::blocklist::Refresh;
 use crate::domain::prompt::PromptLimits;
 
@@ -31,6 +32,8 @@ pub const MAX_HISTORY_ROWS: u64 = i64::MAX as u64;
 pub const DEFAULT_BLOCKLIST_REFRESH: Refresh = Refresh::Daily;
 /// Default splash setting (T19 owns the animation and its consumption).
 pub const DEFAULT_SPLASH: bool = true;
+/// Default notification-sound toggle: off until the user turns it on.
+pub const DEFAULT_SOUND_ALERTS: bool = false;
 
 /// Seconds in a day.
 const SECS_PER_DAY: i64 = 86_400;
@@ -111,6 +114,12 @@ pub struct Settings {
     pub history_max_age_days: u32,
     /// Default cadence for new blocklist subscriptions.
     pub blocklist_refresh: Refresh,
+    /// Whether notification sounds play at all.
+    pub sound_alerts: bool,
+    /// Events that play a notification sound.
+    pub sound_events: Vec<SoundEvent>,
+    /// Synthesized tone used for notification sounds.
+    pub sound_tone: SoundTone,
 }
 
 impl Default for Settings {
@@ -126,6 +135,9 @@ impl Default for Settings {
             history_max_rows: DEFAULT_HISTORY_MAX_ROWS,
             history_max_age_days: DEFAULT_HISTORY_MAX_AGE_DAYS,
             blocklist_refresh: DEFAULT_BLOCKLIST_REFRESH,
+            sound_alerts: DEFAULT_SOUND_ALERTS,
+            sound_events: DEFAULT_SOUND_EVENTS.to_vec(),
+            sound_tone: SoundTone::default(),
         }
     }
 }
@@ -184,6 +196,28 @@ impl Settings {
                 reason: "must not contain a NUL byte",
             });
         }
+        let mut seen = [false; SoundEvent::ALL.len()];
+        for event in &self.sound_events {
+            let slot = SoundEvent::ALL
+                .iter()
+                .position(|candidate| candidate == event);
+            if let Some(slot) = slot {
+                if let Some(flag) = seen.get_mut(slot) {
+                    if *flag {
+                        return Err(SettingsError::Invalid {
+                            field: "sound_events",
+                            reason: "must not repeat an event",
+                        });
+                    }
+                    *flag = true;
+                }
+            } else {
+                return Err(SettingsError::Invalid {
+                    field: "sound_events",
+                    reason: "names an unknown event",
+                });
+            }
+        }
         Ok(())
     }
 
@@ -217,6 +251,15 @@ impl Settings {
         }
         if let Some(refresh) = patch.blocklist_refresh {
             next.blocklist_refresh = refresh;
+        }
+        if let Some(alerts) = patch.sound_alerts {
+            next.sound_alerts = alerts;
+        }
+        if let Some(events) = &patch.sound_events {
+            next.sound_events.clone_from(events);
+        }
+        if let Some(tone) = patch.sound_tone {
+            next.sound_tone = tone;
         }
         next.validate()?;
         Ok(next)
@@ -255,6 +298,13 @@ impl Settings {
             history_max_rows: self.history_max_rows,
             history_max_age_days: self.history_max_age_days,
             blocklist_refresh: self.blocklist_refresh.as_str().to_owned(),
+            sound_alerts: self.sound_alerts,
+            sound_events: self
+                .sound_events
+                .iter()
+                .map(|event| event.as_str().to_owned())
+                .collect(),
+            sound_tone: self.sound_tone.as_str().to_owned(),
         }
     }
 }
@@ -283,6 +333,12 @@ pub struct SettingsPatch {
     pub history_max_age_days: Option<u32>,
     /// Default blocklist refresh cadence.
     pub blocklist_refresh: Option<Refresh>,
+    /// Whether notification sounds play at all.
+    pub sound_alerts: Option<bool>,
+    /// Events that play a notification sound; replaces the whole list.
+    pub sound_events: Option<Vec<SoundEvent>>,
+    /// Synthesized tone used for notification sounds.
+    pub sound_tone: Option<SoundTone>,
 }
 
 impl SettingsPatch {
@@ -297,6 +353,9 @@ impl SettingsPatch {
             && self.history_max_rows.is_none()
             && self.history_max_age_days.is_none()
             && self.blocklist_refresh.is_none()
+            && self.sound_alerts.is_none()
+            && self.sound_events.is_none()
+            && self.sound_tone.is_none()
     }
 }
 
@@ -352,6 +411,12 @@ mod tests {
             30 * 86_400 * 1_000_000_000
         );
         assert_eq!(settings.blocklist_refresh, Refresh::Daily);
+        assert!(!settings.sound_alerts);
+        assert_eq!(
+            settings.sound_events,
+            vec![SoundEvent::Prompt, SoundEvent::Denied]
+        );
+        assert_eq!(settings.sound_tone, SoundTone::Chime);
     }
 
     #[test]
@@ -378,6 +443,9 @@ mod tests {
             history_max_rows: Some(1_000),
             history_max_age_days: Some(7),
             blocklist_refresh: Some(Refresh::Weekly),
+            sound_alerts: Some(true),
+            sound_events: Some(vec![SoundEvent::Allowed, SoundEvent::Prompt]),
+            sound_tone: Some(SoundTone::Blip),
         };
         let next = Settings::default().with_patch(&patch)?;
         assert_eq!(next.geoip_database.as_deref(), Some("/home/u/Geo.mmdb"));
@@ -388,6 +456,12 @@ mod tests {
         assert_eq!(next.history_max_rows, 1_000);
         assert_eq!(next.history_max_age_days, 7);
         assert_eq!(next.blocklist_refresh, Refresh::Weekly);
+        assert!(next.sound_alerts);
+        assert_eq!(
+            next.sound_events,
+            vec![SoundEvent::Allowed, SoundEvent::Prompt]
+        );
+        assert_eq!(next.sound_tone, SoundTone::Blip);
         let cleared = next.with_patch(&SettingsPatch {
             geoip_database: Some("   ".into()),
             reduce_motion: Some(None),
@@ -443,6 +517,17 @@ mod tests {
             .validate()
             .is_err()
         );
+        assert_eq!(
+            Settings {
+                sound_events: vec![SoundEvent::Prompt, SoundEvent::Prompt],
+                ..Settings::default()
+            }
+            .validate(),
+            Err(SettingsError::Invalid {
+                field: "sound_events",
+                reason: "must not repeat an event"
+            })
+        );
     }
 
     #[test]
@@ -469,6 +554,9 @@ mod tests {
             history_max_rows: 9,
             history_max_age_days: 3,
             blocklist_refresh: Refresh::Hourly,
+            sound_alerts: true,
+            sound_events: vec![SoundEvent::Denied, SoundEvent::Allowed],
+            sound_tone: SoundTone::Blip,
             mode: ModeSetting::SilentDeny,
         };
         let dto = settings.to_dto(ModeSetting::DenyAll, false);
@@ -483,5 +571,11 @@ mod tests {
         assert_eq!(dto.history_max_rows, 9);
         assert_eq!(dto.history_max_age_days, 3);
         assert_eq!(dto.blocklist_refresh, "hourly");
+        assert!(dto.sound_alerts);
+        assert_eq!(
+            dto.sound_events,
+            vec!["denied".to_owned(), "allowed".to_owned()]
+        );
+        assert_eq!(dto.sound_tone, "blip");
     }
 }

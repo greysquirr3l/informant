@@ -22,6 +22,7 @@ mod history;
 mod ports;
 mod profiles;
 mod runtime;
+mod sound;
 mod state;
 mod tasks;
 #[cfg(feature = "tray")]

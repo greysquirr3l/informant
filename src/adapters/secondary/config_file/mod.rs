@@ -20,6 +20,7 @@ use crate::application::set_mode::{AppConfig, ConfigError, ModeSetting, ModeStor
 use crate::application::settings::{
     MAX_HISTORY_ROWS, MAX_PROMPT_TIMEOUT_SECS, Settings, SettingsStore, ThemeSetting,
 };
+use crate::application::sound::{SoundEvent, SoundTone};
 use crate::domain::blocklist::Refresh;
 
 /// Largest settings file that is read.
@@ -34,6 +35,10 @@ pub enum ConfigWarning {
     UnknownTheme(String),
     /// `[blocklist] refresh` named no known cadence; daily was used.
     UnknownBlocklistRefresh(String),
+    /// `sound_tone` named no known tone; chime was used.
+    UnknownSoundTone(String),
+    /// `sound_events` named no known event; that entry was skipped.
+    UnknownSoundEvent(String),
 }
 
 #[derive(Deserialize, Default)]
@@ -58,6 +63,9 @@ struct FileIn {
     history_max_rows: Option<u64>,
     history_max_age_days: Option<u32>,
     blocklist: Option<BlocklistIn>,
+    sound_alerts: Option<bool>,
+    sound_events: Option<Vec<String>>,
+    sound_tone: Option<String>,
 }
 
 /// `$XDG_CONFIG_HOME/informant/config.toml`, else `$HOME/.config/informant/config.toml`.
@@ -251,6 +259,31 @@ impl ConfigFile {
                 }
             }
         };
+        let sound_tone = match parsed.sound_tone.as_deref().map(str::parse::<SoundTone>) {
+            None => defaults.sound_tone,
+            Some(Ok(tone)) => tone,
+            Some(Err(error)) => {
+                warnings.push(ConfigWarning::UnknownSoundTone(error.0));
+                defaults.sound_tone
+            }
+        };
+        let sound_events = match parsed.sound_events {
+            None => defaults.sound_events.clone(),
+            Some(list) => {
+                let mut events = Vec::new();
+                for text in list {
+                    match text.parse::<SoundEvent>() {
+                        Ok(event) => {
+                            if !events.contains(&event) {
+                                events.push(event);
+                            }
+                        }
+                        Err(error) => warnings.push(ConfigWarning::UnknownSoundEvent(error.0)),
+                    }
+                }
+                events
+            }
+        };
         let geoip_database = parsed
             .geoip
             .and_then(|geoip| geoip.database)
@@ -276,6 +309,9 @@ impl ConfigFile {
                 .unwrap_or(defaults.history_max_age_days)
                 .max(1),
             blocklist_refresh,
+            sound_alerts: parsed.sound_alerts.unwrap_or(defaults.sound_alerts),
+            sound_events,
+            sound_tone,
         };
         Ok((settings, warnings))
     }
@@ -402,6 +438,21 @@ impl SettingsStore for ConfigFile {
             "history_max_age_days".into(),
             Value::Integer(i64::from(settings.history_max_age_days)),
         );
+        table.insert("sound_alerts".into(), Value::Boolean(settings.sound_alerts));
+        table.insert(
+            "sound_events".into(),
+            Value::Array(
+                settings
+                    .sound_events
+                    .iter()
+                    .map(|event| Value::String(event.as_str().into()))
+                    .collect(),
+            ),
+        );
+        table.insert(
+            "sound_tone".into(),
+            Value::String(settings.sound_tone.as_str().into()),
+        );
         let mut geoip = take_table(&mut table, "geoip")?;
         match &settings.geoip_database {
             Some(path) => {
@@ -447,6 +498,9 @@ mod tests {
             history_max_rows: 1_000,
             history_max_age_days: 7,
             blocklist_refresh: Refresh::Weekly,
+            sound_alerts: true,
+            sound_events: vec![SoundEvent::Allowed, SoundEvent::Prompt],
+            sound_tone: SoundTone::Blip,
         }
     }
 
@@ -672,6 +726,29 @@ mod tests {
             vec![
                 ConfigWarning::UnknownTheme("sepia".into()),
                 ConfigWarning::UnknownBlocklistRefresh("often".into()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_sound_values_warn_and_fall_back() -> R {
+        let tmp = tempfile::tempdir()?;
+        let f = file_in(tmp.path())?;
+        fs::create_dir_all(tmp.path().join("informant"))?;
+        fs::write(
+            f.path(),
+            "sound_alerts = true\nsound_tone = \"gong\"\nsound_events = [\"prompt\", \"bells\", \"prompt\"]\n",
+        )?;
+        let (settings, warnings) = f.load_settings_checked()?;
+        assert!(settings.sound_alerts);
+        assert_eq!(settings.sound_tone, SoundTone::Chime);
+        assert_eq!(settings.sound_events, vec![SoundEvent::Prompt]);
+        assert_eq!(
+            warnings,
+            vec![
+                ConfigWarning::UnknownSoundTone("gong".into()),
+                ConfigWarning::UnknownSoundEvent("bells".into()),
             ]
         );
         Ok(())

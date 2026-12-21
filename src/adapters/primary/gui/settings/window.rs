@@ -23,6 +23,7 @@ use crate::application::ipc::{Request, SettingsUpdateDto};
 use crate::application::set_mode::ModeSetting;
 use crate::application::settings::{Settings, SettingsPatch, ThemeSetting};
 use crate::application::settings_view::{SettingsFields, settings_from_dto};
+use crate::application::sound::{SoundEvent, SoundTone};
 use crate::domain::blocklist::Refresh;
 
 /// Most outstanding request tasks retained at once.
@@ -99,6 +100,14 @@ fn patch_to_dto(patch: &SettingsPatch) -> SettingsUpdateDto {
         blocklist_refresh: patch
             .blocklist_refresh
             .map(|refresh| refresh.as_str().to_owned()),
+        sound_alerts: patch.sound_alerts,
+        sound_events: patch.sound_events.as_ref().map(|events| {
+            events
+                .iter()
+                .map(|event| event.as_str().to_owned())
+                .collect()
+        }),
+        sound_tone: patch.sound_tone.map(|tone| tone.as_str().to_owned()),
     }
 }
 
@@ -149,6 +158,45 @@ fn splash_handler(
         let _ = weak.update(cx, |state, cx| {
             if let Some(wire) = state.node_attr(cx, node, "data-splash") {
                 state.apply_splash(&wire, cx);
+            }
+        });
+    }
+}
+
+fn sound_alerts_handler(
+    weak: WeakEntity<SettingsWindow>,
+) -> impl Fn(&DomEvent, &mut Window, &mut App) + 'static {
+    move |event, _window, cx| {
+        let node = event.current_target;
+        let _ = weak.update(cx, |state, cx| {
+            if let Some(wire) = state.node_attr(cx, node, "data-sound-alerts") {
+                state.apply_sound_alerts(&wire, cx);
+            }
+        });
+    }
+}
+
+fn sound_event_handler(
+    weak: WeakEntity<SettingsWindow>,
+) -> impl Fn(&DomEvent, &mut Window, &mut App) + 'static {
+    move |event, _window, cx| {
+        let node = event.current_target;
+        let _ = weak.update(cx, |state, cx| {
+            if let Some(wire) = state.node_attr(cx, node, "data-sound-event") {
+                state.apply_sound_event(&wire, cx);
+            }
+        });
+    }
+}
+
+fn tone_handler(
+    weak: WeakEntity<SettingsWindow>,
+) -> impl Fn(&DomEvent, &mut Window, &mut App) + 'static {
+    move |event, _window, cx| {
+        let node = event.current_target;
+        let _ = weak.update(cx, |state, cx| {
+            if let Some(wire) = state.node_attr(cx, node, "data-tone") {
+                state.apply_tone(&wire, cx);
             }
         });
     }
@@ -244,6 +292,9 @@ impl SettingsWindow {
                 page.on_click(".s-reduce", reduce_handler(weak.clone()), cx)?;
                 page.on_click(".s-splash", splash_handler(weak.clone()), cx)?;
                 page.on_click(".s-refresh", refresh_handler(weak.clone()), cx)?;
+                page.on_click(".s-sound-alerts", sound_alerts_handler(weak.clone()), cx)?;
+                page.on_click(".s-sound-event", sound_event_handler(weak.clone()), cx)?;
+                page.on_click(".s-tone", tone_handler(weak.clone()), cx)?;
                 page.on_click(".s-pause", pause_handler(weak.clone()), cx)?;
                 page.on_click("#s-resume", resume_handler(weak.clone()), cx)?;
                 page.on_submit("#settings-form", form_handler(weak), cx)?;
@@ -369,6 +420,61 @@ impl SettingsWindow {
             },
             cx,
         );
+    }
+
+    fn apply_sound_alerts(&mut self, wire: &str, cx: &mut Context<'_, Self>) {
+        let on = match wire {
+            "true" => true,
+            "false" => false,
+            other => {
+                self.notice = Some(format!("bad sound alert value {other:?}"));
+                self.refresh(cx);
+                return;
+            }
+        };
+        self.send_patch(
+            &SettingsPatch {
+                sound_alerts: Some(on),
+                ..SettingsPatch::default()
+            },
+            cx,
+        );
+    }
+
+    fn apply_sound_event(&mut self, wire: &str, cx: &mut Context<'_, Self>) {
+        let Ok(event) = wire.parse::<SoundEvent>() else {
+            self.notice = Some(format!("unknown sound event {wire:?}"));
+            self.refresh(cx);
+            return;
+        };
+        let mut events = self.settings.sound_events.clone();
+        if let Some(pos) = events.iter().position(|candidate| *candidate == event) {
+            events.remove(pos);
+        } else {
+            events.push(event);
+        }
+        self.send_patch(
+            &SettingsPatch {
+                sound_events: Some(events),
+                ..SettingsPatch::default()
+            },
+            cx,
+        );
+    }
+
+    fn apply_tone(&mut self, wire: &str, cx: &mut Context<'_, Self>) {
+        if let Ok(tone) = wire.parse::<SoundTone>() {
+            self.send_patch(
+                &SettingsPatch {
+                    sound_tone: Some(tone),
+                    ..SettingsPatch::default()
+                },
+                cx,
+            );
+        } else {
+            self.notice = Some(format!("unknown sound tone {wire:?}"));
+            self.refresh(cx);
+        }
     }
 
     fn apply_refresh(&mut self, wire: &str, cx: &mut Context<'_, Self>) {

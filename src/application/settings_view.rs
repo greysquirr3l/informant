@@ -13,6 +13,7 @@
 use crate::application::ipc::SettingsDto;
 use crate::application::set_mode::ModeSetting;
 use crate::application::settings::{Settings, SettingsPatch, ThemeSetting};
+use crate::application::sound::{SoundEvent, SoundTone};
 use crate::domain::blocklist::Refresh;
 
 /// One control on the settings page, named by the config key it edits.
@@ -38,11 +39,17 @@ pub enum Control {
     HistoryMaxAgeDays,
     /// Default blocklist refresh cadence.
     BlocklistRefresh,
+    /// Notification-sound toggle.
+    SoundAlerts,
+    /// Events that play a notification sound.
+    SoundEvents,
+    /// Synthesized notification tone.
+    SoundTone,
 }
 
 impl Control {
     /// Every control, in page order.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Mode,
         Self::Pause,
         Self::GeoipDatabase,
@@ -53,6 +60,9 @@ impl Control {
         Self::HistoryMaxRows,
         Self::HistoryMaxAgeDays,
         Self::BlocklistRefresh,
+        Self::SoundAlerts,
+        Self::SoundEvents,
+        Self::SoundTone,
     ];
 
     /// The `config.toml` key the control writes (dots separate tables).
@@ -69,6 +79,9 @@ impl Control {
             Self::HistoryMaxRows => "history_max_rows",
             Self::HistoryMaxAgeDays => "history_max_age_days",
             Self::BlocklistRefresh => "blocklist.refresh",
+            Self::SoundAlerts => "sound_alerts",
+            Self::SoundEvents => "sound_events",
+            Self::SoundTone => "sound_tone",
         }
     }
 }
@@ -149,6 +162,33 @@ pub fn settings_from_dto(dto: &SettingsDto) -> Settings {
             .blocklist_refresh
             .parse::<Refresh>()
             .unwrap_or(defaults.blocklist_refresh),
+        sound_alerts: dto.sound_alerts,
+        sound_events: parse_sound_events(&dto.sound_events, &defaults.sound_events),
+        sound_tone: dto
+            .sound_tone
+            .parse::<SoundTone>()
+            .unwrap_or(defaults.sound_tone),
+    }
+}
+
+/// Parse the wire event list, dropping unknown spellings and duplicates. A
+/// non-empty list with no known entry falls back to the defaults.
+fn parse_sound_events(list: &[String], defaults: &[SoundEvent]) -> Vec<SoundEvent> {
+    if list.is_empty() {
+        return Vec::new();
+    }
+    let mut events = Vec::new();
+    for text in list {
+        if let Ok(event) = text.parse::<SoundEvent>()
+            && !events.contains(&event)
+        {
+            events.push(event);
+        }
+    }
+    if events.is_empty() {
+        defaults.to_vec()
+    } else {
+        events
     }
 }
 
@@ -177,6 +217,9 @@ mod tests {
             history_max_rows: 1_000,
             history_max_age_days: 7,
             blocklist_refresh: Refresh::Weekly,
+            sound_alerts: true,
+            sound_events: vec![SoundEvent::Allowed, SoundEvent::Prompt],
+            sound_tone: SoundTone::Blip,
         }
     }
 
@@ -274,6 +317,9 @@ mod tests {
             history_max_rows: 1_000,
             history_max_age_days: 7,
             blocklist_refresh: "often".into(),
+            sound_alerts: true,
+            sound_events: vec!["allowed".into(), "bogus".into(), "allowed".into()],
+            sound_tone: "gong".into(),
         };
         let settings = settings_from_dto(&dto);
         assert_eq!(settings.mode, ModeSetting::SilentDeny);
@@ -286,5 +332,17 @@ mod tests {
         assert_eq!(settings.history_max_rows, 1_000);
         assert_eq!(settings.history_max_age_days, 7);
         assert_eq!(settings.blocklist_refresh, Refresh::Daily);
+        assert!(settings.sound_alerts);
+        assert_eq!(settings.sound_events, vec![SoundEvent::Allowed]);
+        assert_eq!(settings.sound_tone, SoundTone::Chime);
+        // A list with no known event falls back to the defaults.
+        let mut unknown = dto;
+        unknown.sound_events = vec!["nope".into()];
+        assert_eq!(
+            settings_from_dto(&unknown).sound_events,
+            Vec::<SoundEvent>::from([SoundEvent::Prompt, SoundEvent::Denied])
+        );
+        unknown.sound_events = Vec::new();
+        assert_eq!(settings_from_dto(&unknown).sound_events, Vec::new());
     }
 }

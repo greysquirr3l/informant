@@ -47,6 +47,32 @@ pub fn filter_toggle(current_mode: &str) -> FilterToggleVm {
     }
 }
 
+/// State and action plan of the notification-sound toggle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundToggleVm {
+    /// Whether notification sounds are enabled.
+    pub on: bool,
+    /// Hover explanation.
+    pub title: String,
+    /// Value written to `sound_alerts` when clicked.
+    pub next: bool,
+}
+
+/// Build the notification-sound toggle from the snapshot's `sound_alerts`.
+#[must_use]
+pub fn sound_toggle(enabled: bool) -> SoundToggleVm {
+    let (title, next) = if enabled {
+        ("Notification sounds are on. Click to turn them off.", false)
+    } else {
+        ("Notification sounds are off. Click to turn them on.", true)
+    };
+    SoundToggleVm {
+        on: enabled,
+        title: title.to_owned(),
+        next,
+    }
+}
+
 /// One profile in the selector menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileVm {
@@ -379,6 +405,18 @@ mod tests {
             assert_eq!(toggle.label, "Silent");
             assert_eq!(toggle.next_mode, mode::ALERT);
         }
+    }
+
+    #[test]
+    fn sound_toggle_flips_the_sound_alerts_key() {
+        let off = sound_toggle(false);
+        assert!(!off.on);
+        assert!(off.next);
+        assert!(off.title.contains("off"));
+        let on = sound_toggle(true);
+        assert!(on.on);
+        assert!(!on.next);
+        assert!(on.title.contains("on"));
     }
 
     #[test]
