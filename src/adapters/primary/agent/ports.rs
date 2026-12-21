@@ -382,20 +382,25 @@ where
             })
             .collect();
         let stats = lock(&self.inner.stats).clone();
-        let profile = self
-            .inner
-            .profiles
-            .summary()
-            .active
-            .map(|name| name.to_string());
-        std::future::ready(SnapshotDto {
-            mode: self.inner.cell.get().as_str().to_owned(),
-            daemon_online: self.inner.link.is_online(),
-            profile,
-            pending,
-            counts: CountsDto::from(&stats),
-            rules: stats.rules,
-        })
+        let mode = self.inner.cell.get().as_str().to_owned();
+        let daemon_online = self.inner.link.is_online();
+        async move {
+            let profile = self
+                .inner
+                .profiles
+                .summary()
+                .await
+                .active
+                .map(|name| name.to_string());
+            SnapshotDto {
+                mode,
+                daemon_online,
+                profile,
+                pending,
+                counts: CountsDto::from(&stats),
+                rules: stats.rules,
+            }
+        }
     }
 }
 

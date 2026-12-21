@@ -573,6 +573,17 @@ fn action_from_event(cx: &App, handle: &DocumentHandle, node: NodeId) -> Option<
     .into_action()
 }
 
+/// Whether `selector` is in the live document and has its `open` attribute.
+/// `None` when the document does not hold that element at all.
+fn dialog_open(cx: &App, handle: &DocumentHandle, selector: &str) -> Option<bool> {
+    let node = handle.query_selector(cx, selector).ok().flatten()?;
+    Some(
+        handle
+            .read(cx, |doc| doc.attribute(node, "open").ok().flatten())
+            .is_some(),
+    )
+}
+
 fn form_values(cx: &App, handle: &DocumentHandle, selector: &str) -> Vec<(String, String)> {
     handle.read(cx, |doc| {
         let mut values = Vec::new();
@@ -700,6 +711,17 @@ fn wire_document(
     Ok(())
 }
 
+/// Whether the modelled rule or import dialog has been painted into the live
+/// document yet, so a dialog closed by Escape can be told apart from a newly
+/// opened one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DialogPainted {
+    /// The state is set but the document has not shown the dialog yet.
+    Pending,
+    /// The document showed the dialog.
+    Shown,
+}
+
 /// The Rules screen as a mountable GPUI entity.
 pub struct RulesView {
     socket: PathBuf,
@@ -716,6 +738,7 @@ pub struct RulesView {
     editor: Option<RuleEditorState>,
     editor_error: Option<String>,
     import: Option<ImportVm>,
+    dialog_painted: DialogPainted,
     fab_open: bool,
     page_index: usize,
     task: Option<Task<()>>,
@@ -747,6 +770,7 @@ impl RulesView {
             editor: None,
             editor_error: None,
             import: None,
+            dialog_painted: DialogPainted::Pending,
             fab_open: false,
             page_index: 0,
             task: None,
@@ -846,6 +870,8 @@ impl RulesView {
 
     /// Replaces the document HTML and reopens the modal dialog, if one is
     /// modelled. Handlers are registered by selector and survive `set_html`.
+    /// Escape closes the native dialog in the engine without a click, so the
+    /// editor or import state is cleared here rather than reopening it.
     fn rerender(&mut self, cx: &mut Context<'_, Self>) {
         let Some(page) = self.page.clone() else {
             return;
@@ -853,6 +879,22 @@ impl RulesView {
         let now = now_nanos();
         let vm = self.vm(now);
         self.page_index = vm.page;
+        if self.dialog_painted == DialogPainted::Shown {
+            let handle = page.read(cx).handle();
+            let dialog = match (self.editor.is_some(), self.import.is_some()) {
+                (true, _) => Some("#rule-editor"),
+                (false, true) => Some("#import-dialog"),
+                (false, false) => None,
+            };
+            if let Some(selector) = dialog
+                && dialog_open(cx, &handle, selector) != Some(true)
+            {
+                self.editor = None;
+                self.editor_error = None;
+                self.import = None;
+                self.dialog_painted = DialogPainted::Pending;
+            }
+        }
         let html = document(&self.page_html(&vm), self.mode, self.reduce_motion);
         let dialog = match (self.editor.is_some(), self.import.is_some()) {
             (true, _) => Some("#rule-editor"),
@@ -873,8 +915,17 @@ impl RulesView {
             }
             Ok(())
         });
-        if let Err(error) = result {
-            self.status = format!("could not update the rules page: {error}").into();
+        match result {
+            Ok(()) => {
+                self.dialog_painted = if dialog.is_some() {
+                    DialogPainted::Shown
+                } else {
+                    DialogPainted::Pending
+                };
+            }
+            Err(error) => {
+                self.status = format!("could not update the rules page: {error}").into();
+            }
         }
     }
 
@@ -916,6 +967,7 @@ impl RulesView {
             return;
         }
         self.editor_error = None;
+        self.dialog_painted = DialogPainted::Pending;
         self.rerender(cx);
         cx.notify();
     }
@@ -924,6 +976,7 @@ impl RulesView {
         if self.import.take().is_none() {
             return;
         }
+        self.dialog_painted = DialogPainted::Pending;
         self.rerender(cx);
         cx.notify();
     }
@@ -996,6 +1049,7 @@ impl RulesView {
         self.editor = Some(RuleEditorState::new(now_secs()));
         self.editor_error = None;
         self.import = None;
+        self.dialog_painted = DialogPainted::Pending;
         self.fab_open = false;
         self.rerender(cx);
         cx.notify();
@@ -1005,6 +1059,7 @@ impl RulesView {
         self.import = Some(ImportVm::default());
         self.editor = None;
         self.editor_error = None;
+        self.dialog_painted = DialogPainted::Pending;
         self.fab_open = false;
         self.rerender(cx);
         cx.notify();
@@ -1020,6 +1075,7 @@ impl RulesView {
         self.editor = Some(RuleEditorState::from_rule(&rule));
         self.editor_error = None;
         self.import = None;
+        self.dialog_painted = DialogPainted::Pending;
         self.fab_open = false;
         self.rerender(cx);
         cx.notify();
@@ -1703,6 +1759,77 @@ mod tests {
         let mut rule = sample_rule()?;
         rule.created = -5;
         assert!(rule_file_entry(&rule).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn escape_leaves_editor_and_import_closed_after_rerender() -> Result<(), E> {
+        use gpui::TestAppContext;
+
+        let cx = TestAppContext::single();
+        cx.update(|cx| -> Result<(), String> {
+            let view =
+                cx.new(|cx| RulesView::new(PathBuf::from("/nonexistent/informant-test.sock"), cx));
+            view.update(cx, |view, cx| {
+                view.busy = false;
+                view.open_new_rule(cx);
+            });
+            let page = view
+                .read(cx)
+                .page
+                .clone()
+                .ok_or_else(|| "rules page missing".to_owned())?;
+            let handle = page.read(cx).handle();
+            assert_eq!(
+                dialog_open(cx, &handle, "#rule-editor"),
+                Some(true),
+                "the rule editor opens as a modal"
+            );
+            let node = handle
+                .query_selector(cx, "#rule-editor")
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "missing rule editor".to_owned())?;
+            page.update(cx, |doc, cx| doc.close_dialog(node, cx))
+                .map_err(|error| error.to_string())?;
+            view.update(cx, super::RulesView::rerender);
+            assert!(view.read(cx).editor.is_none(), "escape clears the editor");
+            let handle = page.read(cx).handle();
+            assert_eq!(
+                handle
+                    .query_selector(cx, "#rule-editor")
+                    .map_err(|error| error.to_string())?,
+                None,
+                "the dismissed editor is not rebuilt"
+            );
+
+            view.update(cx, |view, cx| {
+                view.busy = false;
+                view.open_import(cx);
+            });
+            let handle = page.read(cx).handle();
+            assert_eq!(
+                dialog_open(cx, &handle, "#import-dialog"),
+                Some(true),
+                "the import dialog opens as a modal"
+            );
+            let node = handle
+                .query_selector(cx, "#import-dialog")
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "missing import dialog".to_owned())?;
+            page.update(cx, |doc, cx| doc.close_dialog(node, cx))
+                .map_err(|error| error.to_string())?;
+            view.update(cx, super::RulesView::rerender);
+            assert!(view.read(cx).import.is_none(), "escape clears the import");
+            let handle = page.read(cx).handle();
+            assert_eq!(
+                handle
+                    .query_selector(cx, "#import-dialog")
+                    .map_err(|error| error.to_string())?,
+                None,
+                "the dismissed import dialog is not rebuilt"
+            );
+            Ok(())
+        })?;
         Ok(())
     }
 }

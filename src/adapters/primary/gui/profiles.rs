@@ -143,10 +143,22 @@ struct ActOutcome {
     reload: Option<Result<LoadedData, String>>,
 }
 
+/// Formats an error reply's code and message once. The agent's error
+/// message already carries the code for some variants (thiserror renders
+/// `Unavailable` as `unavailable: <reason>`), so the code is not repeated.
+fn describe_error(code: &str, message: &str) -> String {
+    let prefix = format!("{code}: ");
+    if message.starts_with(&prefix) {
+        message.to_owned()
+    } else {
+        format!("{prefix}{message}")
+    }
+}
+
 /// Why the page could not render a reply.
 fn describe_reply(reply: Response) -> String {
     match reply {
-        Response::Error { code, message } => format!("{code}: {message}"),
+        Response::Error { code, message } => describe_error(&code, &message),
         other => format!("unexpected reply: {other:?}"),
     }
 }
@@ -182,7 +194,7 @@ fn load(socket: &Path) -> LoadOutcome {
 fn act(socket: &Path, request: &Request, done: &str) -> ActOutcome {
     let reply = match request_once(socket, request, UI_TIMEOUT) {
         Ok(Response::Ok) => Ok(done.to_owned()),
-        Ok(Response::Error { code, message }) => Err(format!("{code}: {message}")),
+        Ok(Response::Error { code, message }) => Err(describe_error(&code, &message)),
         Ok(other) => Err(format!("unexpected reply: {other:?}")),
         Err(error) => Err(format!("could not reach the agent: {error}")),
     };
@@ -205,6 +217,17 @@ fn action_from_event(cx: &App, handle: &DocumentHandle, node: NodeId) -> Option<
         index: read("data-index"),
     }
     .into_action()
+}
+
+/// Whether `selector` is in the live document and has its `open` attribute.
+/// `None` when the document does not hold that element at all.
+fn dialog_open(cx: &App, handle: &DocumentHandle, selector: &str) -> Option<bool> {
+    let node = handle.query_selector(cx, selector).ok().flatten()?;
+    Some(
+        handle
+            .read(cx, |doc| doc.attribute(node, "open").ok().flatten())
+            .is_some(),
+    )
 }
 
 fn build_page(
@@ -305,6 +328,9 @@ pub struct ProfilesView {
     status: SharedString,
     busy: bool,
     editor: Option<EditorState>,
+    /// Whether the modelled editor dialog is already shown in the live
+    /// document, so a closed dialog can be told apart from a new one.
+    editor_shown: bool,
     task: Option<Task<()>>,
 }
 
@@ -339,6 +365,7 @@ impl ProfilesView {
             status,
             busy: false,
             editor: None,
+            editor_shown: false,
             task: None,
         };
         view.reload(cx);
@@ -398,10 +425,19 @@ impl ProfilesView {
 
     /// Replaces the document HTML and reopens the editor dialog, if one is
     /// open. Handlers are registered by selector and survive `set_html`.
+    /// Escape closes the native dialog in the engine without a click, so the
+    /// editor state is cleared here rather than reopening a dismissed dialog.
     fn rerender(&mut self, cx: &mut Context<'_, Self>) {
         let Some(page) = self.page.clone() else {
             return;
         };
+        if self.editor.is_some()
+            && self.editor_shown
+            && dialog_open(cx, &page.read(cx).handle(), "#profile-editor") != Some(true)
+        {
+            self.editor = None;
+            self.editor_shown = false;
+        }
         let html = document(&self.page_html(), self.mode, self.reduce_motion);
         let reopen = self.editor.is_some();
         let result = page.update(cx, |doc, cx| -> Result<(), String> {
@@ -418,8 +454,11 @@ impl ProfilesView {
             }
             Ok(())
         });
-        if let Err(error) = result {
-            self.status = format!("could not update the profiles page: {error}").into();
+        match result {
+            Ok(()) => self.editor_shown = reopen,
+            Err(error) => {
+                self.status = format!("could not update the profiles page: {error}").into();
+            }
         }
     }
 
@@ -451,6 +490,7 @@ impl ProfilesView {
             error: String::new(),
             pending: false,
         });
+        self.editor_shown = false;
         self.rerender(cx);
         cx.notify();
     }
@@ -473,6 +513,7 @@ impl ProfilesView {
             pending: false,
         };
         self.editor = Some(editor);
+        self.editor_shown = false;
         self.rerender(cx);
         cx.notify();
     }
@@ -481,6 +522,7 @@ impl ProfilesView {
         if self.editor.take().is_none() {
             return;
         }
+        self.editor_shown = false;
         self.rerender(cx);
         cx.notify();
     }
@@ -702,6 +744,7 @@ impl ProfilesView {
         match reply {
             Ok(done) => {
                 self.editor = None;
+                self.editor_shown = false;
                 let reload_error = match reload {
                     Some(Ok(data)) => {
                         self.dto = data.dto;
@@ -849,5 +892,78 @@ mod tests {
         );
         assert!(remove.done_label().contains("HomeWiFi"));
         assert_eq!(UiAction::NewProfile.request(), None);
+    }
+
+    #[test]
+    fn error_status_does_not_double_the_code_prefix() {
+        let status = describe_reply(Response::error(
+            "unavailable",
+            "unavailable: daemon offline",
+        ));
+        assert_eq!(status, "unavailable: daemon offline");
+        let html = page_body(&profile_view::build(&ProfilesDto::default()), None, &status);
+        assert!(html.contains("unavailable: daemon offline"));
+        assert!(!html.contains("unavailable: unavailable:"));
+        assert_eq!(
+            describe_reply(Response::error("failed", "disk full")),
+            "failed: disk full"
+        );
+    }
+
+    #[test]
+    fn escape_leaves_the_editor_closed_after_rerender() -> Result<(), Box<dyn std::error::Error>> {
+        use gpui::TestAppContext;
+
+        let cx = TestAppContext::single();
+        cx.update(|cx| -> Result<(), String> {
+            let view = cx
+                .new(|cx| ProfilesView::new(PathBuf::from("/nonexistent/informant-test.sock"), cx));
+            view.update(cx, |view, cx| {
+                view.busy = false;
+                view.open_new(cx);
+            });
+            let page = view
+                .read(cx)
+                .page
+                .clone()
+                .ok_or_else(|| "profiles page missing".to_owned())?;
+            let handle = page.read(cx).handle();
+            assert_eq!(
+                dialog_open(cx, &handle, "#profile-editor"),
+                Some(true),
+                "the editor opens as a modal"
+            );
+            let node = handle
+                .query_selector(cx, "#profile-editor")
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "missing editor dialog".to_owned())?;
+            page.update(cx, |doc, cx| doc.close_dialog(node, cx))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(
+                dialog_open(cx, &page.read(cx).handle(), "#profile-editor"),
+                Some(false),
+                "escape closes the engine dialog"
+            );
+            view.update(cx, super::ProfilesView::rerender);
+            assert!(
+                view.read(cx).editor.is_none(),
+                "escape clears the editor state"
+            );
+            let handle = page.read(cx).handle();
+            assert_eq!(
+                handle
+                    .query_selector(cx, "#profile-editor")
+                    .map_err(|error| error.to_string())?,
+                None,
+                "the dismissed editor is not rebuilt"
+            );
+            view.update(cx, super::ProfilesView::rerender);
+            assert!(
+                view.read(cx).editor.is_none(),
+                "a further rerender keeps it closed"
+            );
+            Ok(())
+        })?;
+        Ok(())
     }
 }

@@ -248,9 +248,12 @@ impl<S: ProfileStore + Send + Sync + 'static, R: ProfileRuleLink> ProfileService
     }
 
     /// Names and active marker for the tray and snapshot, best-effort.
+    ///
+    /// Reads the store on the blocking pool so the agent's current-thread
+    /// runtime is not stalled; a load failure yields an empty summary.
     #[must_use]
-    pub fn summary(&self) -> ProfileSummary {
-        self.store.load().map_or_else(
+    pub async fn summary(&self) -> ProfileSummary {
+        self.load().await.map_or_else(
             |_| ProfileSummary::default(),
             |config| ProfileSummary {
                 names: config
@@ -676,6 +679,56 @@ mod tests {
         store.save(&config)?;
         let fake = FakeRules::new(rules.to_vec());
         Ok((ProfileService::new(store, fake.clone()), fake))
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    struct FailStore;
+
+    impl ProfileStore for FailStore {
+        fn load(&self) -> Result<ProfileConfig, ProfileStoreError> {
+            Err(ProfileStoreError::Io("unavailable in test".to_owned()))
+        }
+
+        fn save(&self, _config: &ProfileConfig) -> Result<(), ProfileStoreError> {
+            Err(ProfileStoreError::Io("unavailable in test".to_owned()))
+        }
+    }
+
+    #[tokio::test]
+    async fn summary_lists_names_and_active_and_defaults_on_load_error() -> R {
+        let store = MemStore::default();
+        store.save(&ProfileConfig {
+            profiles: Profiles {
+                items: vec![
+                    Profile {
+                        name: "Home".parse()?,
+                        enabled_rules: names(&["allow-a"])?,
+                    },
+                    Profile {
+                        name: "Work".parse()?,
+                        enabled_rules: names(&["allow-b"])?,
+                    },
+                ],
+                active: Some("Work".parse()?),
+            },
+            bindings: Vec::new(),
+            auto_switch: false,
+        })?;
+        let service = ProfileService::new(store, FakeRules::new(Vec::new()));
+        let summary = service.summary().await;
+        let expected = vec![
+            "Home".parse::<ProfileName>()?,
+            "Work".parse::<ProfileName>()?,
+        ];
+        assert_eq!(summary.names, expected);
+        assert_eq!(
+            summary.active.as_ref().map(ProfileName::as_str),
+            Some("Work")
+        );
+
+        let failing = ProfileService::new(FailStore, FakeRules::new(Vec::new()));
+        assert_eq!(failing.summary().await, ProfileSummary::default());
+        Ok(())
     }
 
     #[tokio::test]

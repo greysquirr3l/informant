@@ -21,14 +21,14 @@ use super::tasks::OwnedTask;
 pub(crate) const TRAY_REFRESH: Duration = Duration::from_secs(60);
 
 /// Current tray state from the shared agent state.
-pub(crate) fn build_tray_state<N, W>(core: &AgentCore<N, W>) -> TrayState
+pub(crate) async fn build_tray_state<N, W>(core: &AgentCore<N, W>) -> TrayState
 where
     N: Notifier + Send + Sync + 'static,
     W: AgentLauncher + Send + Sync + 'static,
 {
     let stats = lock(&core.inner.stats).clone();
     let paused_until = core.inner.mode.pause_handler().pending().ok().flatten();
-    let profile_summary = core.inner.profiles.summary();
+    let profile_summary = core.inner.profiles.summary().await;
     TrayState {
         mode: core.inner.cell.get(),
         paused_until,
@@ -64,7 +64,7 @@ where
         let core = Arc::new(core);
         let mut tray = match TrayService::spawn_or_skip(
             Arc::clone(&core),
-            build_tray_state(&core),
+            build_tray_state(&core).await,
             core.inner.clock.now_secs(),
         )
         .await
@@ -84,14 +84,20 @@ where
                 Some(()) = refresh_rx.recv() => {
                     if let Some(service) = tray.as_ref() {
                         service
-                            .update(build_tray_state(&core), core.inner.clock.now_secs())
+                            .update(
+                                build_tray_state(&core).await,
+                                core.inner.clock.now_secs(),
+                            )
                             .await;
                     }
                 }
                 _ = timer.tick() => {
                     if let Some(service) = tray.as_ref() {
                         service
-                            .update(build_tray_state(&core), core.inner.clock.now_secs())
+                            .update(
+                                build_tray_state(&core).await,
+                                core.inner.clock.now_secs(),
+                            )
                             .await;
                     }
                 }
