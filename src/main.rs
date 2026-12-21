@@ -1,47 +1,30 @@
-//! `informant` binary: thin clap entry point.
+//! `informant` binary: thin entry point over the CLI adapter.
 
-use anyhow::{Context, Result};
-use clap::{Parser, Subcommand};
+use std::io::{self, Write};
+use std::process::ExitCode;
 
-/// Command-line interface.
-#[derive(Debug, Parser)]
-#[command(name = informant::domain::APP_NAME, version, about)]
-struct Cli {
-    /// Subcommand to run.
-    #[command(subcommand)]
-    command: Command,
-}
+use anyhow::Context;
+use clap::Parser;
+use informant::adapters::primary::cli::{self, Cli, CliError, logging};
 
-/// Available subcommands.
-#[derive(Debug, Subcommand)]
-enum Command {
-    /// Run the daemon-facing agent.
-    Agent,
-    /// Show live connection activity.
-    Monitor,
-    /// Show the prompt for a pending connection.
-    Prompt {
-        /// Identifier of the pending prompt.
-        id: String,
-    },
-    /// Show agent status.
-    Status,
-}
-
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let cli = Cli::parse();
-    let name = match cli.command {
-        Command::Agent => "agent".to_owned(),
-        Command::Monitor => "monitor".to_owned(),
-        Command::Prompt { id } => format!("prompt {id}"),
-        Command::Status => "status".to_owned(),
-    };
-    println_stub(&name).context("failed to write output")
-}
-
-/// Print a placeholder message for a not-yet-implemented subcommand.
-fn println_stub(name: &str) -> Result<()> {
-    use std::io::Write;
-    writeln!(std::io::stdout(), "{name}: not implemented yet")?;
-    Ok(())
+    logging::init();
+    let outcome = cli::run(cli, &mut io::stdout().lock())
+        .map_err(anyhow::Error::new)
+        .context("command failed");
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let code = err
+                .downcast_ref::<CliError>()
+                .map_or(1, CliError::exit_code);
+            // Only the leaf message: it is written to be read by a person.
+            let message = err
+                .source()
+                .map_or_else(|| err.to_string(), ToString::to_string);
+            writeln!(io::stderr(), "informant: {message}").ok();
+            ExitCode::from(code)
+        }
+    }
 }

@@ -1,0 +1,11 @@
+//! The command line: clap arguments, command handlers, rule-file I/O and
+//! logging setup. Raw argument strings are turned into typed values in
+//! [`args`]; nothing below that sees a bare `String`.
+
+pub mod args;
+pub mod commands;
+pub mod logging;
+pub mod rules_io;
+
+pub use args::Cli;
+pub use commands::{CliError, run};
