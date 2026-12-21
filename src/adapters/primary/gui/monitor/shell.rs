@@ -19,6 +19,7 @@ use sparklemotion::adapters::primary::document::{DocumentEvent, DomEventKind, Ht
 use sparklemotion::domain::ids::NodeId;
 
 use super::super::blocklists::BlocklistsView;
+use super::super::rules::{RulesEvent, RulesView};
 use super::super::theme::{Theme, ThemeMode};
 use super::chart;
 use super::client::{self, ActivityOutcome, HistoryOutcome};
@@ -72,6 +73,7 @@ pub(super) struct ShellState {
     model: Entity<ConnectionsModel>,
     list: Entity<ConnectionsList>,
     blocklists: Option<Entity<BlocklistsView>>,
+    rules: Option<Entity<RulesView>>,
     socket: PathBuf,
     mode: ThemeMode,
     reduce_motion: bool,
@@ -135,6 +137,7 @@ impl ShellState {
             model,
             list,
             blocklists: None,
+            rules: None,
             socket,
             mode,
             reduce_motion,
@@ -186,6 +189,7 @@ impl ShellState {
             model,
             list,
             blocklists: None,
+            rules: None,
             socket: PathBuf::from("/nonexistent/informant-t20.sock"),
             mode,
             reduce_motion,
@@ -697,6 +701,9 @@ impl ShellState {
         if tab == Tab::Blocklists {
             self.ensure_blocklists(cx);
         }
+        if tab == Tab::Rules {
+            self.ensure_rules(cx);
+        }
         self.render_page(cx);
     }
 
@@ -719,6 +726,34 @@ impl ShellState {
             self.note = Some(format!("could not mount the blocklists view: {error}"));
         }
         self.blocklists = Some(view);
+    }
+
+    fn ensure_rules(&mut self, cx: &mut Context<'_, Self>) {
+        if let Some(view) = self.rules.clone() {
+            view.update(cx, RulesView::reload);
+            return;
+        }
+        let socket = self.socket.clone();
+        let (mode, reduce_motion) = (self.mode, self.reduce_motion);
+        let view = cx.new(|cx| {
+            let mut view = RulesView::new(socket, cx);
+            view.set_mode(mode, cx);
+            view.set_reduce_motion(reduce_motion, cx);
+            view
+        });
+        let page = self.page.clone();
+        let slot_view = view.clone();
+        if let Err(error) = page.update(cx, |page, cx| page.mount("rules", slot_view, cx)) {
+            self.note = Some(format!("could not mount the rules view: {error}"));
+        }
+        let subscription = cx.subscribe(
+            &view,
+            |state: &mut Self, _view, event: &RulesEvent, cx| match event {
+                RulesEvent::OpenBlocklists => state.switch_tab(Tab::Blocklists, cx),
+            },
+        );
+        self.subscriptions.push(subscription);
+        self.rules = Some(view);
     }
 
     fn apply_search(&mut self, text: &str, cx: &mut Context<'_, Self>) {

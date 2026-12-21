@@ -9,7 +9,9 @@ use rusqlite::{Connection, Row, params};
 
 use super::db;
 use super::schema::parse_decided_by;
-use crate::application::query_events::{Cursor, EventFilter, MAX_PAGE_SIZE, Page, StoredEvent};
+use crate::application::query_events::{
+    Cursor, EventFilter, MAX_PAGE_SIZE, Page, RuleUsage, StoredEvent,
+};
 use crate::application::record_event::StoreError;
 use crate::domain::connection::EventRow;
 use crate::domain::search::RowFacts;
@@ -149,6 +151,29 @@ pub(super) fn page(
         None
     };
     Ok(Page { rows: out, next })
+}
+
+/// Recorded usage per rule: hit count and the time of the most recent hit.
+pub(super) fn rule_usage(conn: &Connection) -> Result<Vec<RuleUsage>, StoreError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT rule_name, count, last_hit FROM rule_hits \
+             ORDER BY count DESC, rule_name LIMIT ?1",
+        )
+        .map_err(db)?;
+    let mut rows = stmt.query(params![RULE_HITS_LIMIT]).map_err(db)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(db)? {
+        let name: String = row.get(0).map_err(db)?;
+        let count: i64 = row.get(1).map_err(db)?;
+        let last_hit: i64 = row.get(2).map_err(db)?;
+        out.push(RuleUsage {
+            name: RuleName::from_str(&name).map_err(|e| corrupt("rule", e))?,
+            hits: u64::try_from(count).map_err(|e| corrupt("count", e))?,
+            last_hit_nanos: last_hit,
+        });
+    }
+    Ok(out)
 }
 
 /// Hit counts, most used first.

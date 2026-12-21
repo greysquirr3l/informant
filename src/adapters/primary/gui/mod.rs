@@ -7,6 +7,8 @@ pub mod blocklists_html;
 pub mod gallery;
 pub mod monitor;
 pub mod prompt;
+pub mod rules;
+pub mod rules_html;
 pub mod theme;
 
 mod tokens;

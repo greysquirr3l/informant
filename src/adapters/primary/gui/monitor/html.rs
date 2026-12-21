@@ -15,6 +15,7 @@ use crate::domain::search::GroupBy;
 use crate::domain::value::Verdict;
 
 use super::super::assets::{COMPONENTS_CSS, THEME_CSS};
+use super::super::rules_html::RULES_CSS;
 use super::super::theme::ThemeMode;
 use super::chart;
 
@@ -143,7 +144,7 @@ pub(super) fn document(view: &ShellRender<'_>, mode: ThemeMode, reduce_motion: b
     let activity_css = chart::CSS;
     format!(
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Informant</title>\
-         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n{activity_css}\n</style></head>\
+         <style>\n{THEME_CSS}\n{COMPONENTS_CSS}\n{MONITOR_CSS}\n{activity_css}\n{RULES_CSS}\n</style></head>\
          <body class=\"{}{motion}\">\n{}</body></html>",
         mode.body_class(),
         body(view),
@@ -162,7 +163,11 @@ pub(super) fn body(view: &ShellRender<'_>) -> String {
             connections_main(&mut out, view);
             inspector(&mut out, view);
         }
-        Tab::Rules => placeholder(&mut out, "Rules", "The rules manager arrives in T22."),
+        Tab::Rules => {
+            out.push_str(
+                "<section class=\"mon-rules\" id=\"tab-rules\">                 <gpui-view name=\"rules\"></gpui-view></section>",
+            );
+        }
         Tab::Profiles => placeholder(&mut out, "Profiles", "Profiles arrive in T23."),
         Tab::Blocklists => {
             out.push_str(
@@ -886,26 +891,24 @@ mod tests {
     fn placeholders_name_their_tasks() {
         let vm = ConnectionsVm::default();
         let country = initial_country();
-        for (tab, needle) in [(Tab::Rules, "T22"), (Tab::Profiles, "T23")] {
-            let view = ShellRender {
-                tab,
-                daemon: DaemonState::Connected,
-                dropped_events: 0,
-                mode: crate::application::ipc::mode::ALERT,
-                vm: &vm,
-                inspector: None,
-                editing_rule: None,
-                editing_description: "",
-                country: &country,
-                history_more: false,
-                loading: false,
-                note: None,
-                activity: chart::loading_render(),
-            };
-            let html = body(&view);
-            assert!(html.contains("mon-placeholder"), "{html}");
-            assert!(html.contains(needle), "{html}");
-        }
+        let profiles = ShellRender {
+            tab: Tab::Profiles,
+            daemon: DaemonState::Connected,
+            dropped_events: 0,
+            mode: crate::application::ipc::mode::ALERT,
+            vm: &vm,
+            inspector: None,
+            editing_rule: None,
+            editing_description: "",
+            country: &country,
+            history_more: false,
+            loading: false,
+            note: None,
+            activity: chart::loading_render(),
+        };
+        let html = body(&profiles);
+        assert!(html.contains("mon-placeholder"), "{html}");
+        assert!(html.contains("T23"), "{html}");
         let view = ShellRender {
             tab: Tab::Blocklists,
             daemon: DaemonState::Connected,
@@ -922,6 +925,22 @@ mod tests {
             activity: chart::loading_render(),
         };
         assert!(body(&view).contains("<gpui-view name=\"blocklists\"></gpui-view>"));
+        let rules = ShellRender {
+            tab: Tab::Rules,
+            daemon: DaemonState::Connected,
+            dropped_events: 0,
+            mode: crate::application::ipc::mode::ALERT,
+            vm: &vm,
+            inspector: None,
+            editing_rule: None,
+            editing_description: "",
+            country: &country,
+            history_more: false,
+            loading: false,
+            note: None,
+            activity: chart::loading_render(),
+        };
+        assert!(body(&rules).contains("<gpui-view name=\"rules\"></gpui-view>"));
     }
 
     #[test]

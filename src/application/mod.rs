@@ -25,6 +25,12 @@ pub mod prompt_wire;
 pub mod query_events;
 pub mod record_alert;
 pub mod record_event;
+#[cfg(feature = "gui")]
+pub mod rules_editor;
+#[cfg(feature = "gui")]
+pub mod rules_tidy;
+#[cfg(feature = "gui")]
+pub mod rules_view;
 pub mod set_mode;
 pub mod sync_config;
 pub mod tray_menu;

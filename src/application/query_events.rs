@@ -54,6 +54,17 @@ pub struct Page {
     pub next: Option<Cursor>,
 }
 
+/// Per-rule usage recorded in the local event history.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleUsage {
+    /// Rule the recorded events decided with.
+    pub name: RuleName,
+    /// Number of recorded matches.
+    pub hits: u64,
+    /// Time of the most recent recorded match, unix nanoseconds (0 when unknown).
+    pub last_hit_nanos: i64,
+}
+
 /// Read side of the history.
 pub trait EventQuery {
     /// Fetch up to `limit` rows (clamped to `1..=MAX_PAGE_SIZE`) strictly
@@ -73,6 +84,12 @@ pub trait EventQuery {
     /// # Errors
     /// Fails when the store cannot be read.
     fn rule_hits(&self) -> Result<Vec<(RuleName, u64)>, StoreError>;
+
+    /// Recorded usage per rule with the most recent hit time, most used first.
+    ///
+    /// # Errors
+    /// Fails when the store cannot be read.
+    fn rule_usage(&self) -> Result<Vec<RuleUsage>, StoreError>;
 }
 
 /// Handler for history queries.
@@ -107,5 +124,13 @@ impl<Q: EventQuery> QueryEvents<Q> {
     /// Propagates the port's error.
     pub fn rule_hits(&self) -> Result<Vec<(RuleName, u64)>, StoreError> {
         self.query.rule_hits()
+    }
+
+    /// Per-rule usage with the most recent hit time.
+    ///
+    /// # Errors
+    /// Propagates the port's error.
+    pub fn rule_usage(&self) -> Result<Vec<RuleUsage>, StoreError> {
+        self.query.rule_usage()
     }
 }

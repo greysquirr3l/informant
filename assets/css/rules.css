@@ -1,0 +1,228 @@
+/*
+ * Rules manager page, its dialogs and the monitor's Rules slot.
+ * Tokens come from theme.css, components from components.css. Only verified
+ * techniques are used: button.fc quick-filter chips (fixture 21, wrapped),
+ * the shared .pager (fixture 22), the SVG-dash .check box and button .switch
+ * states driven by Rust (aria-checked / .is-on), the floating .field inputs
+ * with Rust-set .has-text, the FAB menu (fixture 07) and a plain modal
+ * <dialog> in the top layer. No new keyframes; motion stays with the shared
+ * colour transitions and the universal body.reduce-motion rule.
+ */
+
+/* ---- monitor shell slot (included in the monitor document as well) ---- */
+.mon-rules {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.mon-rules gpui-view { display: block; width: 100%; height: 100%; }
+
+/* ---- page frame ---- */
+.rules-page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+.rules-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+.rules-head h1 { margin: 0; font-size: 20px; }
+.rules-summary { color: var(--muted); font-size: 13px; }
+.rules-spacer { flex: 1; }
+.rules-status { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; white-space: nowrap; }
+.rules-usage { margin: 0; color: var(--muted); font-size: 11px; }
+
+/* ---- quick filters: wrap, never scroll horizontally ---- */
+.rules-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.rules-filters button.fc { flex: none; }
+.rules-filters .clear-fc { color: var(--muted); }
+
+/* ---- selection toolbar ---- */
+.rules-bulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-width: 0;
+}
+.rules-bulk .btn { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 8px; }
+.rules-bulk .check { gap: 8px; font-size: 12px; }
+.rules-bulk .sel { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+
+/* Selection box: a button driven by aria-checked, mirroring .check:has(:checked). */
+.rules-page .check .box { width: 20px; height: 20px; border-radius: 5px; }
+.rules-page .check .box svg { width: 14px; height: 14px; }
+.rules-page .check[aria-checked=true] .box { background: var(--accent); border-color: var(--accent); }
+.rules-page .check[aria-checked=true] .box svg path { stroke-dashoffset: 0; }
+
+/* Row switch: the blocklists button-switch overrides, scoped to this page. */
+.rules-page .switch.is-on { background: var(--accent); border-color: var(--accent); }
+.rules-page .switch.is-on .thumb { top: 2px; left: 24px; width: 24px; height: 24px; background: var(--on-accent); }
+.rules-page .switch.is-on .thumb svg { opacity: 1; transform: scale(1); }
+.rules-page .switch.is-pending { opacity: .5; cursor: default; }
+
+/* ---- scrolling body ---- */
+.rules-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-inline-end: 8px;
+}
+
+/* ---- Tidy Up panel ---- */
+.tidy-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  flex: none;
+}
+.tidy-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tidy-head h2 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.tidy-count { font-size: 11px; padding: 1px 8px; border-radius: 9999px; background: var(--hover); color: var(--muted); }
+.tidy-note { margin: 0; color: var(--muted); font-size: 12px; }
+.tidy-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--border); min-width: 0; }
+.tidy-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.tidy-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.tidy-rule { font-weight: 600; font-size: 13px; }
+.tidy-kind { font-size: 11px; padding: 1px 8px; border-radius: 9999px; background: var(--deny-tint); color: var(--deny); }
+.tidy-kind[data-kind=never-hit] { background: var(--hover); color: var(--muted); }
+.tidy-detail { color: var(--muted); font-size: 12px; min-width: 0; overflow: hidden; }
+.tidy-actions { display: flex; gap: 6px; flex: none; }
+.tidy-actions .btn { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+
+/* ---- rules table ---- */
+.rules-table {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  flex: none;
+}
+.rules-row {
+  display: grid;
+  grid-template-columns: 24px 52px 1.5fr 74px 90px 2fr 58px 92px 108px;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  min-width: 0;
+}
+.rules-row.head {
+  border-top: 0;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  padding: 7px 10px;
+}
+.rules-row .cell { min-width: 0; font-size: 12px; overflow: hidden; white-space: nowrap; }
+.rules-row .cell.num { font-variant-numeric: tabular-nums; }
+.rules-row .cell.actions { display: flex; gap: 6px; justify-content: flex-end; }
+.rules-row .cell.actions .btn { height: 26px; padding: 0 8px; font-size: 11px; border-radius: 7px; }
+.rules-name { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.rules-name .r-name { font-weight: 600; font-size: 12px; overflow: hidden; }
+.rules-name .r-desc { color: var(--muted); font-size: 11px; overflow: hidden; }
+.rules-name .r-chips { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 2px; }
+.r-chips .chip { height: 18px; padding: 0 6px; font-size: 10px; border-radius: 9px; background: var(--hover); color: var(--muted); }
+.rule-verdict { display: inline-flex; align-items: center; gap: 5px; font-weight: 600; }
+.rule-verdict.allow { color: var(--allow); }
+.rule-verdict.deny, .rule-verdict.reject { color: var(--deny); }
+.rule-verdict .dot { width: 8px; height: 8px; }
+.rules-empty { margin: 0; padding: 14px 12px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--border); }
+
+/* ---- footer / pager ---- */
+.rules-foot { display: flex; align-items: center; gap: 10px; flex: none; }
+.rules-foot .grow { flex: 1; }
+.rules-foot .pager-label { margin: 0; font-size: 12px; color: var(--muted); }
+
+/* ---- FAB menu (fixture 07): New rule / Import rules / New blocklist ---- */
+.rules-fab { position: fixed; right: 22px; bottom: 18px; z-index: 10; }
+.rules-fab .item-list .item:nth-child(1) { --i: 0; }
+.rules-fab .item-list .item:nth-child(2) { --i: 1; }
+.rules-fab .item-list .item:nth-child(3) { --i: 2; }
+
+/* ---- dialogs in the top layer ---- */
+.rule-dialog {
+  width: 760px;
+  max-width: calc(100vw - 40px);
+  max-height: calc(100vh - 40px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 1px 2px var(--shadow), 0 8px 24px -6px var(--shadow);
+  overflow: auto;
+}
+.rule-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+.rule-dialog-sm { width: 560px; }
+.rule-form { display: flex; flex-direction: column; gap: 14px; padding: 16px 18px 18px; min-width: 0; }
+.rule-dialog-head { display: flex; align-items: center; gap: 10px; }
+.rule-dialog-head h2 { margin: 0; font-size: 17px; flex: 1; }
+.rule-dialog-head .btn { height: 30px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
+.rule-error { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--deny-tint); color: var(--deny); font-size: 12px; }
+.rule-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; align-items: end; }
+.rule-grid .field, .rule-op-grid .field { width: 100%; height: 52px; }
+.rule-grid .field input, .rule-op-grid .field input {
+  height: 34px;
+  padding: 14px 12px 2px;
+  font-size: 14px;
+}
+.rule-grid .field label, .rule-op-grid .field label { top: 16px; left: 12px; font-size: 14px; }
+.rule-grid .check { font-size: 12px; align-self: center; }
+.rule-select { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.rule-select label { font-size: 11px; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+.rule-select select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--hover);
+  color: var(--text);
+  font-size: 13px;
+  font-family: inherit;
+}
+.rule-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.rule-section h3 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.rule-op-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+.rule-lock { margin: 0; padding: 7px 10px; border-radius: 8px; background: var(--hover); color: var(--muted); font-size: 12px; }
+.rule-hint { margin: 0; color: var(--muted); font-size: 11px; }
+.rule-preview { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.rule-preview h3 { margin: 0; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.rule-preview pre {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.45;
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.rule-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.rule-dialog-foot .btn { height: 34px; padding: 0 14px; font-size: 13px; border-radius: 9px; }
+.rule-path-field { width: 100%; height: 52px; }
+.rule-path-field input { height: 34px; padding: 14px 12px 2px; font-size: 14px; }
+.rule-path-field label { top: 16px; left: 12px; font-size: 14px; }
+.rule-grid input[readonly] { color: var(--muted); }
+.rules-fab .item:disabled { opacity: .38; cursor: default; }

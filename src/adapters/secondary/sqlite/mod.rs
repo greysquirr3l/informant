@@ -24,7 +24,7 @@ use rusqlite::{Connection, OpenFlags};
 
 pub use retention::{DEFAULT_MAX_AGE_NANOS, DEFAULT_MAX_ROWS, PruneStats};
 
-use crate::application::query_events::{Cursor, EventFilter, EventQuery, Page};
+use crate::application::query_events::{Cursor, EventFilter, EventQuery, Page, RuleUsage};
 use crate::application::record_event::{EventSink, NewEvent, StoreError};
 use crate::domain::value::RuleName;
 
@@ -206,5 +206,58 @@ impl EventQuery for SqliteStore {
 
     fn rule_hits(&self) -> Result<Vec<(RuleName, u64)>, StoreError> {
         reader::rule_hits(&self.conn)
+    }
+
+    fn rule_usage(&self) -> Result<Vec<RuleUsage>, StoreError> {
+        reader::rule_usage(&self.conn)
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::SqliteStore;
+    use crate::application::query_events::EventQuery;
+    use crate::application::record_event::{EventSink, NewEvent};
+    use crate::domain::connection::EventRow;
+    use crate::domain::search::DecidedBy;
+    use crate::domain::value::{Port, ProcessPath, Protocol, RuleName, Uid, Verdict};
+
+    type R = Result<(), Box<dyn std::error::Error>>;
+
+    fn hit(ts: i64, rule: &str) -> Result<NewEvent, Box<dyn std::error::Error>> {
+        Ok(NewEvent {
+            row: EventRow {
+                process: Some("/usr/bin/curl".parse::<ProcessPath>()?),
+                host: Some("example.com".parse()?),
+                ip: "93.184.216.34".parse()?,
+                port: Port(443),
+                protocol: Protocol::Tcp,
+                verdict: Verdict::Allow,
+                timestamp_nanos: ts,
+            },
+            decided_by: DecidedBy::Rule,
+            rule: Some(rule.parse::<RuleName>()?),
+            uid: Uid(1000),
+            incoming: false,
+        })
+    }
+
+    #[test]
+    fn rule_usage_reports_hits_and_last_hit() -> R {
+        let mut store = SqliteStore::open_in_memory()?;
+        store.record(hit(1_000, "allow-curl")?)?;
+        store.record(hit(5_000, "allow-curl")?)?;
+        store.record(hit(3_000, "other")?)?;
+        store.flush()?;
+        let usage = store.rule_usage()?;
+        let first = usage.first().ok_or("one usage row")?;
+        assert_eq!(first.name.as_str(), "allow-curl");
+        assert_eq!(first.hits, 2);
+        assert_eq!(first.last_hit_nanos, 5_000);
+        let second = usage.get(1).ok_or("second usage row")?;
+        assert_eq!(second.name.as_str(), "other");
+        assert_eq!(second.hits, 1);
+        assert_eq!(second.last_hit_nanos, 3_000);
+        Ok(())
     }
 }
