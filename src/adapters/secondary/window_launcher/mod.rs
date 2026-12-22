@@ -36,7 +36,7 @@ fn command_args(id: PromptId, socket: Option<&Path>) -> Vec<OsString> {
 }
 
 fn monitor_args(socket: Option<&Path>, tab: Option<&str>) -> Vec<OsString> {
-    let mut args = Vec::with_capacity(5);
+    let mut args = Vec::with_capacity(7);
     if let Some(socket) = socket {
         args.push(OsString::from("--socket"));
         args.push(socket.as_os_str().to_owned());
@@ -46,6 +46,9 @@ fn monitor_args(socket: Option<&Path>, tab: Option<&str>) -> Vec<OsString> {
         args.push(OsString::from("--tab"));
         args.push(OsString::from(tab));
     }
+    // The tray opens the monitor as a deep link into a specific connection:
+    // skip the launch splash so the user lands on the app immediately.
+    args.push(OsString::from("--no-splash"));
     args
 }
 
@@ -240,9 +243,13 @@ mod tests {
                 OsString::from("monitor"),
                 OsString::from("--tab"),
                 OsString::from("rules"),
+                OsString::from("--no-splash"),
             ]
         );
-        assert_eq!(monitor_args(None, None), vec![OsString::from("monitor")]);
+        assert_eq!(
+            monitor_args(None, None),
+            vec![OsString::from("monitor"), OsString::from("--no-splash")]
+        );
         assert_eq!(
             settings_args(Some(Path::new("/run/a.sock"))),
             vec![
@@ -252,6 +259,19 @@ mod tests {
             ]
         );
         assert_eq!(settings_args(None), vec![OsString::from("settings")]);
+    }
+
+    #[test]
+    fn the_tray_monitor_launch_skips_the_splash() {
+        assert_eq!(
+            monitor_args(Some(Path::new("/run/user/1000/informant/agent.sock")), None),
+            vec![
+                OsString::from("--socket"),
+                OsString::from("/run/user/1000/informant/agent.sock"),
+                OsString::from("monitor"),
+                OsString::from("--no-splash"),
+            ]
+        );
     }
 
     #[cfg(unix)]

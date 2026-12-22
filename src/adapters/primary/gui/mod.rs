@@ -17,6 +17,7 @@ pub mod prompt;
 pub mod rules;
 pub mod rules_html;
 pub mod settings;
+pub(super) mod splash;
 pub mod theme;
 
 mod tokens;

@@ -23,7 +23,10 @@ use gpui_platform::application;
 use sparklemotion::adapters::primary::document::HtmlDocument;
 
 use self::shell::ShellState;
+use super::splash::{self, SplashPreference};
 use super::theme::{Theme, ThemeError, ThemeMode, detect_reduced_motion, detect_system};
+use crate::adapters::secondary::config_file::{self, ConfigFile};
+use crate::application::settings::SettingsStore;
 
 /// Compositor class of the monitor window.
 pub const APP_ID: &str = "io.github.greysquirr3l.informant.monitor";
@@ -52,6 +55,7 @@ fn open(
     tab: Option<&str>,
     mode: ThemeMode,
     reduce_motion: bool,
+    show_splash: bool,
     theme: &Theme,
     cx: &mut App,
 ) -> Result<(), MonitorError> {
@@ -72,37 +76,78 @@ fn open(
         },
         move |window, cx| {
             window.set_window_title(WINDOW_TITLE);
-            cx.new(|cx| ShellState::new(page, socket, mode, reduce_motion, &theme, initial_tab, cx))
+            cx.new(|cx| {
+                ShellState::new(
+                    page,
+                    socket,
+                    mode,
+                    reduce_motion,
+                    show_splash,
+                    &theme,
+                    initial_tab,
+                    cx,
+                )
+            })
         },
     )
     .map(drop)
     .map_err(|error| MonitorError::Window(error.to_string()))
 }
 
-/// Opens the monitor window and blocks until it closes.
+/// Whether the shared settings allow the launch splash (on by default).
 ///
-/// `socket` is the agent socket the window talks to. The palette and motion
-/// preference start from the environment.
+/// Reads the single boolean through the T33 settings surface
+/// (`ConfigFile::load_settings` -> `Settings.splash`). A missing or unreadable
+/// settings file keeps the default so a config error never blocks the monitor
+/// from opening.
+fn splash_enabled(lookup: &impl Fn(&str) -> Option<String>) -> bool {
+    let Some(path) = config_file::default_path(|key| lookup(key)) else {
+        return true;
+    };
+    match ConfigFile::new(path).and_then(|file| file.load_settings()) {
+        Ok(settings) => settings.splash,
+        Err(error) => {
+            tracing::debug!(%error, "could not read the splash setting; using the default");
+            true
+        }
+    }
+}
+
+/// Opens the monitor window and blocks until it closes.
 ///
 /// # Errors
 ///
 /// Returns [`MonitorError`] when the theme cannot be read, the document does
 /// not load, or no window can be opened (for example without a display).
 pub fn run_monitor(socket: PathBuf) -> Result<(), MonitorError> {
-    run_monitor_at(socket, None)
+    run_monitor_at(socket, None, false)
 }
 
 /// Opens the monitor window on `tab` (one of the transferable tab attribute
 /// names, e.g. `rules`) and blocks until it closes.
 ///
+/// `deep_link` is true when the window was opened from a notification or tray
+/// deep link, which skips the launch splash. The palette and motion preference
+/// start from the shared settings (environment fallback).
+///
 /// # Errors
 ///
 /// Returns [`MonitorError`] when the theme cannot be read, the document does
 /// not load, or no window can be opened (for example without a display).
-pub fn run_monitor_at(socket: PathBuf, tab: Option<&str>) -> Result<(), MonitorError> {
-    let mode = detect_system(|key| std::env::var(key).ok());
+pub fn run_monitor_at(
+    socket: PathBuf,
+    tab: Option<&str>,
+    deep_link: bool,
+) -> Result<(), MonitorError> {
+    let lookup = |key: &str| std::env::var(key).ok();
+    let mode = detect_system(lookup);
     let theme = Theme::load(mode)?;
-    let reduce_motion = detect_reduced_motion(|key| std::env::var(key).ok());
+    let reduce_motion = detect_reduced_motion(lookup);
+    let show_splash = splash::should_show_splash(SplashPreference {
+        reduced_motion: reduce_motion,
+        splash_enabled: splash_enabled(&lookup),
+        deep_link,
+    });
     let failure: Rc<RefCell<Option<MonitorError>>> = Rc::new(RefCell::new(None));
     let tab = tab.map(str::to_owned);
     application().run({
@@ -114,7 +159,15 @@ pub fn run_monitor_at(socket: PathBuf, tab: Option<&str>) -> Result<(), MonitorE
                 }
             })
             .detach();
-            if let Err(error) = open(socket, tab.as_deref(), mode, reduce_motion, &theme, cx) {
+            if let Err(error) = open(
+                socket,
+                tab.as_deref(),
+                mode,
+                reduce_motion,
+                show_splash,
+                &theme,
+                cx,
+            ) {
                 *failure.borrow_mut() = Some(error);
                 cx.quit();
                 return;
@@ -137,5 +190,28 @@ mod tests {
         assert!((WINDOW_HEIGHT - 900.0).abs() < f32::EPSILON);
         let entry: fn(PathBuf) -> Result<(), MonitorError> = run_monitor;
         let _ = entry;
+    }
+
+    #[test]
+    fn splash_setting_comes_from_the_shared_settings() -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::tempdir()?;
+        let file = ConfigFile::new(tmp.path().join("informant").join("config.toml"))?;
+        file.save_settings(&crate::application::settings::Settings {
+            splash: false,
+            ..crate::application::settings::Settings::default()
+        })?;
+        let base = tmp.path().to_string_lossy().into_owned();
+        let lookup = |key: &str| (key == "XDG_CONFIG_HOME").then(|| base.clone());
+        assert!(!splash_enabled(&lookup), "splash = false skips it");
+
+        let empty = tempfile::tempdir()?;
+        let empty_base = empty.path().to_string_lossy().into_owned();
+        let missing = |key: &str| (key == "XDG_CONFIG_HOME").then(|| empty_base.clone());
+        assert!(splash_enabled(&missing), "a missing file defaults to on");
+        assert!(
+            splash_enabled(&|_: &str| None),
+            "no config path defaults to on"
+        );
+        Ok(())
     }
 }

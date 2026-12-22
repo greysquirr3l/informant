@@ -153,27 +153,35 @@ pub fn run_monitor(args: &MonitorArgs, socket: Option<PathBuf>) -> Result<(), Cl
     if args.gallery {
         return gallery();
     }
-    monitor_window(socket, args.tab)
+    monitor_window(socket, args.tab, args.no_splash)
 }
 
 #[cfg(feature = "gui")]
-fn monitor_window(socket: Option<PathBuf>, tab: Option<MonitorTab>) -> Result<(), CliError> {
+fn monitor_window(
+    socket: Option<PathBuf>,
+    tab: Option<MonitorTab>,
+    deep_link: bool,
+) -> Result<(), CliError> {
     let socket = socket_or_default(socket)?;
     display::ensure_display().map_err(|error| CliError::Window {
         what: "the monitor",
         reason: error.to_string(),
     })?;
     let monitor_tab = tab.map(MonitorTab::as_str);
-    crate::adapters::primary::gui::monitor::run_monitor_at(socket, monitor_tab).map_err(|error| {
-        CliError::Window {
+    crate::adapters::primary::gui::monitor::run_monitor_at(socket, monitor_tab, deep_link).map_err(
+        |error| CliError::Window {
             what: "the monitor",
             reason: error.to_string(),
-        }
-    })
+        },
+    )
 }
 
 #[cfg(not(feature = "gui"))]
-fn monitor_window(_socket: Option<PathBuf>, _tab: Option<MonitorTab>) -> Result<(), CliError> {
+fn monitor_window(
+    _socket: Option<PathBuf>,
+    _tab: Option<MonitorTab>,
+    _deep_link: bool,
+) -> Result<(), CliError> {
     Err(CliError::GuiDisabled("the monitor"))
 }
 

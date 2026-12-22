@@ -227,7 +227,8 @@ No trait was added and `domain/` is untouched.
   - `utc_offset_secs` fixed to 0 (T28 F-07);
   - `PostAlert` alerts buffered but not surfaced (T28 F-06);
   - monitor cold-start budget miss (T26);
-  - parked zoom-through-text splash (T19);
+  - zoom-through-text splash (T19) — owned by T19 at audit time; it has since
+    shipped as a native GPUI alpha-cutout overlay (see `docs/css-techniques.md`);
   - optional Control Center window (T30) and connection map (T31).
 - `gui/blocklists.rs` `view_api_is_reachable` test: its four methods are all called
   by the monitor shell (`monitor/shell.rs:723-728`), so the test is redundant but

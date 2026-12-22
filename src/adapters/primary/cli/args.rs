@@ -91,6 +91,9 @@ pub struct MonitorArgs {
     /// Open the monitor on this tab.
     #[arg(long, value_parser = parse_monitor_tab)]
     pub tab: Option<MonitorTab>,
+    /// Skip the launch splash (used by notification/tray deep links).
+    #[arg(long)]
+    pub no_splash: bool,
 }
 
 /// `prompt` options.
@@ -218,21 +221,32 @@ mod tests {
             parse(&["monitor"])?.command,
             Command::Monitor(MonitorArgs {
                 gallery: false,
-                tab: None
+                tab: None,
+                no_splash: false
+            })
+        ));
+        assert!(matches!(
+            parse(&["monitor", "--no-splash"])?.command,
+            Command::Monitor(MonitorArgs {
+                gallery: false,
+                tab: None,
+                no_splash: true
             })
         ));
         assert!(matches!(
             parse(&["monitor", "--gallery"])?.command,
             Command::Monitor(MonitorArgs {
                 gallery: true,
-                tab: None
+                tab: None,
+                no_splash: false
             })
         ));
         assert!(matches!(
             parse(&["monitor", "--tab", "rules"])?.command,
             Command::Monitor(MonitorArgs {
                 gallery: false,
-                tab: Some(MonitorTab::Rules)
+                tab: Some(MonitorTab::Rules),
+                no_splash: false
             })
         ));
         assert!(matches!(

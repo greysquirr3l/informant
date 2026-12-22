@@ -30,7 +30,7 @@ Method: every fixture under `docs/css-spike/` was rendered offscreen by sparklem
 | 13b | `:focus-visible` / `:focus-within` | Everywhere (hygiene) | VERIFIED via shim | `13-hygiene.png` | none |
 | 13c | `scrollbar-gutter` | Everywhere (hygiene) | NOT-SUPPORTED | computed value empty; `13-hygiene.png` no reserved gutter | fixed `padding-inline-end` on scrollers |
 | 13d | `prefers-reduced-motion` | Everywhere (hygiene) | VERIFIED-WITH-FALLBACK | `@media` never matches in a window; class fallback in `13-hygiene-reduce.png` | `body.reduce-motion` class set by Informant |
-| 14-17 | Zoom splash (2026-12-15) | Monitor cold start only | see below | see below | none (remove) |
+| 14-17 | Splash zoom (2026-12-15) | Monitor cold start only | SHIPPED as alpha cutout (T19, 2026-12-21) | `assets/splash-curtain.svg` (Noto Sans Black, OFL 1.1) + native GPUI path in `src/adapters/primary/gui/splash.rs`; `raster-effects` off; see "Splash decision" | none |
 
 ## NOT USED (keep the UI restrained)
 
@@ -38,29 +38,45 @@ Holographic foil, metaballs, 3D carousel ring, confetti, neon glow, aurora text,
 
 ## Splash decision
 
-Fixtures: `14-splash-rung1-multiply.html` (rung 1: `mix-blend-mode: multiply`, isolated stage, `scale` 1 -> 60 over 1.1 s ease-in), `15-splash-rung2-mask.html` (rung 2: luminance `mask-image`, same scale), `17-splash-rung2b-mask-size.html` (rung 2 variant: animate `mask-size` instead of transform), `16-mask-probe.html` (mask capability probe). Underlay is a monitor-like app UI inside the stage.
+T03 fixtures: `14-splash-rung1-multiply.html` (rung 1: `mix-blend-mode: multiply`, isolated stage, `scale` 1 -> 60 over 1.1 s ease-in), `15-splash-rung2-mask.html` (rung 2: luminance `mask-image`, same scale), `17-splash-rung2b-mask-size.html` (rung 2 variant: animate `mask-size` instead of transform), `16-mask-probe.html` (mask capability probe). Underlay is a monitor-like app UI inside the stage.
 
-Findings:
+Spike findings (kept for the record):
 
-- **transform-origin must lie in a letter stroke, not in a counter.** Multiply makes the letters holes; the counter of the "O" stays black, so zooming into it fills the screen with black. Origin used: the O's left stroke (36.56 % / 49.9 % rung 1; 33.95 % rung 2 outline).
-- The stage needs its own background: the page background is not part of the isolated group, so multiply against it gives white letters.
+- **transform-origin must lie in a letter stroke, not in a counter.** The counter of the "O" stays black, so zooming into it fills the screen with black. The baked cutout uses the O's left stroke centre (design `(341.79, -0.13)`, half-stroke `13.195` design units; 34.18 % of window width).
+- The stage needs its own background if a blend is used: the page background is not part of the isolated group, so multiply against it gives white letters. (Irrelevant to the shipped cutout, which has no stage/background dependency.)
 - SVG `<text>` inside a mask draws nothing (`16-mask-probe.png` c); glyph outlines as `<path>` work (a, b). Luminance and alpha masks work at scale 1.
-- Rung 1 pixels correct at every sampled time (`css-spike/s1-0000ms.png` kept; letters are holes onto the UI; frames at 200-1100 ms were inspected and the final frame shows the full UI, then deleted to keep the directory small).
-- Rung 2 with `scale`: correct only until about scale 4 (at 1280x800, between 192 and 208 ms), then the whole sheet becomes solid black (raster refused for exceeding the pixel cap, painter falls back to an unmasked sheet). Animating `mask-size` (17) does not animate at all.
+- Rung 1 pixels correct at every sampled time, but CPU-rasterised. Rung 2 with `scale` is correct only until about scale 4 (whole sheet turns solid black, raster refused for exceeding the pixel cap); animating `mask-size` does not animate at all.
 
-Measurements (headless, CPU only: wall time of `window.refresh()` + `run_until_parked()` per 16.7 ms-stepped frame, 80 frames, release build; RSS from `/proc/self/smaps_rollup`; GPU upload and compositor not included):
+### T19: live failure of blend/zoom and the shipped alpha cutout
 
-| Rung | Resolution | p50 ms | p95 ms | max ms | RSS delta after 80 frames | RSS delta after sheet removed (+2 s) | Pixels |
+Live measurement of the blend/zoom overlay on the shared Wayland session (old rung 1, instrumented release binary, window tiled by Hyprland to 952x805 logical at scale factor 2 = 1904x1610 physical): 8 animation frames over ~1.22 s, render interval p50 **170.3 ms**, p95 181.4 ms, max 218.3 ms (~6 fps); raster cache **61.3 MB** (9 images, 5 entries, 0 hits); per-frame black coverage **75.2 -> 39.3 -> 50.9 -> 28.2 -> 13.4 -> 0 -> 0 -> 0 %** (non-monotonic re-darkening at 341 -> 512 ms); dismissal timer fired at 1416.7 ms. The flicker was dropped ~6 fps frames and abrupt sparse zoom, not a compositing failure: each frame was fully blended, but sparklemotion CPU-rasterises the full-window blend+transform group on every frame. Headless old blend: 1100x900 sf=1 p50 34.4-35.9 ms, p95 44.2-46.9 ms, cached max 60.4 MiB, RSS +93-97 MB kept after removal; physical 2880x1920 (1440x960 sf=2) p50 220 ms, cached 63.3 MiB, RSS +151 MB. The RSS is not freeable through the public API: `RasterCache` (64 MiB / 512 entries) has no drop hook calling `window.drop_image` for cached entries.
+
+**Shipped technique (T19):** one alpha-cutout layer, no blending, no raster effects.
+
+- `assets/splash-curtain.svg` (4.8 KB; generated from **Noto Sans Black** v2.015, Copyright 2022 The Noto Project Authors, **SIL Open Font License 1.1**, licence text in `assets/splash-curtain.OFL.txt`). The single path combines a full-bleed black rectangle with the "INFORMANT" glyph outlines under `fill-rule="evenodd"`: glyph ink (outer contours minus counters by parity) is transparent, so the live monitor UI shows through the letters, and the counters stay black. Design coordinates: x 0..1000 maps to window width, y 0 is vertical centre, 130 design units = 13vw type.
+- `src/adapters/primary/gui/splash.rs` paints that path as one native GPUI path (`PathBuilder` + `Window::paint_path`, even-odd fill) and applies a plain scale around the O's left stroke. `required_scale(width, height)` keeps the end scale resolution-independent (1.06 margin; 58 at 1420x805, 63 at 1100x900, 71 at 702x805). The 1.1 s zoom uses CSS ease-in `cubic-bezier(0.42, 0, 1, 1)`. The shell paints the overlay above the `HtmlDocument` while the splash is active and removes it after `DURATION + 250 ms` grace; any key or a click skips it. The decision stays one boolean: `should_show_splash(SplashPreference { reduced_motion, splash_enabled, deep_link })` in `monitor/mod.rs::run_monitor_at`. `splash_enabled` is the shared T33 setting: `monitor/mod.rs::splash_enabled` resolves `config_file::default_path`, builds `ConfigFile::new(path)`, calls the shared `ConfigFile::load_settings()` (`SettingsStore`) and reads `Settings.splash`; there is no private splash config reader, and `reduce_motion` comes from the same shared settings path via `detect_reduced_motion`.
+- **Why native GPUI and not an HTML/CSS overlay:** sparklemotion classifies every non-identity stacking-context transform as `Raster` (`domain/classifier.rs`); with `raster-effects` disabled the painter approximates by dropping the transform (no zoom at all), and with it enabled the CPU raster group and retained cache return. The cutout therefore lives in the shell render tree, and the monitor document is unchanged. `raster-effects` is not enabled in `Cargo.toml` (sparklemotion features = `["document"]`); no crate in Informant needed it. `rayon` and `tiny-skia` still appear transitively through `document`'s `resvg`/`usvg` inline-SVG stack, unchanged from the base tree; the splash path uses none of them and creates no raster cache entry.
+- No `mix-blend-mode`, mask, filter, backdrop-filter, shadow, rounded/path clip or raster image is involved.
+
+Cutout measurements (headless, **debug (unoptimized) test build**, 66 frames at 16.667 ms step, scale factor 1 unless noted; wall = `window.refresh()` + `run_until_parked()`; RSS and thread count from `/proc/self/smaps_rollup` and `/proc/self/status` of the test process at start / peak / after the post-removal frame):
+
+| Viewport | SF | Splash | Frames | Wall p50 / p95 / max (ms) | Black coverage | RSS start -> peak -> end (kB) | Threads |
 |---|---|---|---|---|---|---|---|
-| 1 multiply | 1280x800 | 14.6 | 15.8 | 16.6 | +98 MB | +100 MB (raster cache keeps 16 entries / 62 MiB) | correct |
-| 1 multiply | 2560x1440 | 43.9 | 47.9 | 51.5 | +137 MB | +139 MB (56 MiB cached) | correct |
-| 2 mask + scale | 1280x800 | 0.33 (refused, plain black sheet) | 78.8 | 230 | +93 MB, peak +195 MB | +93 MB | WRONG after scale ~4 |
-| 2 mask + scale | 2560x1440 | 0.41 (refused) | 94.4 | 285 | +94 MB, peak +255 MB | +94 MB | WRONG after scale ~4 (earlier, by pixel count) |
-| control (no sheet) | both | 0.24 / 0.35 | 0.31 / 0.43 | - | ~0 | ~0 | - |
+| 1100x900 | 1 | on | 66 | 10.32 / 13.45 / 14.62 | 94.352 -> 94.025 -> 90.018 -> 82.470 -> 69.609 -> 60.866 -> 50.684 -> 47.451 -> 27.137 -> 14.928 -> 1.278 -> 0.000 % | 351,760 -> 358,980 -> 359,364 | 11 -> 11 |
+| 952x805 | 2 | on | 66 | 21.76 / 30.22 / 48.90 | 94.580 -> 94.310 -> 90.430 -> 83.182 -> 70.689 -> 62.199 -> 49.974 -> 47.381 -> 27.063 -> 14.857 -> 1.254 -> 0.000 % | 350,380 -> 365,804 -> 366,112 | 11 -> 11 |
+| 1100x900 | 1 | off (baseline) | 4 | 11.75 / 13.97 / 13.97 | 0.000 % | 351,300 -> 358,532 -> 358,916 | 11 -> 11 |
 
-Not done: a live Wayland measurement (my `hyprctl` dispatch calls failed because this Hyprland 0.57 uses Lua dispatch syntax; the `live` binary in the scratch crate is ready). The headless numbers exclude GPU texture upload of a full-window raster each frame, so real cost is at least these figures. The sparklemotion `raster_layer_ms` counter read about twice the wall time and is not used.
+All frames in all runs: `raster_us = 0`, `cached_bytes = 0`, `cached_rasters = 0`, `raster_images = 0`, `raster_hits = 0` (no raster cache entry is created). The debug-build wall figures are unoptimized and are a pessimistic CPU-path bound, not a release or live measurement; the 1100x900 run is inside a 16.67 ms frame, the 952x805 @2x run is not (48.9 ms max in debug). RSS is whole-process test RSS (includes the headless wgpu harness ~351 MB); start -> end rises by ~7.6 MB at 1100x900 and ~15.7 MB at 952x805, with no raster cache bytes retained; threads stay at 11.
 
-**Decision: REMOVE the splash.** Rung 1 is correct and just inside 16 ms at 1280x800 (p95 15.8) but costs 44 ms at 2560x1440, and the painter keeps a ~60 MiB raster cache (RSS +100 MB) after the sheet leaves the DOM, which violates "no RSS growth after removal". Rung 2 is broken (black sheet beyond 4x, 80-290 ms spikes). Per the product decision, no substitute animation. Reopen only if sparklemotion gains (a) a raster cache release hook and (b) a GPU blend path, or if the splash can run in its own throwaway `HtmlDocument`/window whose painter is dropped afterwards (untested).
+Frame evidence (`/home/ncampbell/memtest/t19-bench/cutout-*/`): the very first rendered frame already shows the curtain (black 94.35 %, UI visible only through the letter holes; no UI-only frame precedes it). Black coverage falls monotonically: 94.35 -> 94.03 -> 90.02 -> 82.47 -> 69.61 -> 60.87 -> 50.68 -> 47.45 -> 27.14 -> 14.93 -> 1.28 -> 0.00 % by 1067 ms; 952x805 sf=2 follows the same curve (94.58 -> ... -> 0.00 %). No frame shows an unblended/half-composited sheet, and the post-removal frame equals a `--no-splash` baseline (RGB difference confined to the 10x10 px live-dot pulse, max channel delta 4/255; 0 everywhere else). Painter raster counters stay 0 bytes, 0 rasters, 0 raster images, 0 hits across every frame.
+
+**Live status:** no window was opened by this worker after 18:33; the live blend/zoom run above predates the cutout (~18:20) and no live cutout measurement was taken, per the orchestrator's steering. No release-build headless timing was obtained either (the release LTO test link was canceled under machine load), so the cutout flicker claim rests on the debug-build headless frame captures and timings above: a curtain frame from the first refresh, monotonic coverage through the zoom, zero raster work, and a post-removal frame equal to the no-splash baseline.
+
+Sparklemotion patch proposal (not applied; sparklemotion checkout untouched):
+
+1. **Native transforms without CPU raster:** handle a non-identity `PushStackingContext` transform natively in the painter (scale/translate the already-transformed path/quad geometry or use a GPU layer transform) instead of `RasterReason::Transform`; without a raster port the painter currently ignores the transform (`paint/painter.rs` PushStackingContext branch). That would let a vector cutout scale in HTML/CSS with no raster cache.
+2. **Raster cache release hook:** expose `HtmlDocument::clear_raster_cache(&mut Window)` (or release on document replacement/drop) calling `window.drop_image` for cached and retired `RasterCache` entries; today `begin_frame` only retires images and the cache retains up to 64 MiB / 512 entries after a document changes or is dropped.
+3. Optional: a `DocumentEvent::AnimationFinished` (or `animationend` dispatch) so a shell can remove an animated element without a timer + grace.
 
 ## Hybrid list (native `uniform_list` in a `<gpui-view>`)
 

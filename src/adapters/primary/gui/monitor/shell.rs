@@ -12,8 +12,8 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use gpui::{
-    App, AppContext as _, Context, Entity, Render, Subscription, Task, WeakEntity, Window, div,
-    prelude::*,
+    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, Render, Subscription,
+    Task, WeakEntity, Window, div, prelude::*,
 };
 use sparklemotion::adapters::primary::document::{DocumentEvent, DomEventKind, HtmlDocument};
 use sparklemotion::domain::ids::NodeId;
@@ -21,6 +21,7 @@ use sparklemotion::domain::ids::NodeId;
 use super::super::blocklists::BlocklistsView;
 use super::super::profiles::ProfilesView;
 use super::super::rules::{RulesEvent, RulesView};
+use super::super::splash;
 use super::super::theme::{Theme, ThemeMode};
 use super::chart;
 use super::client::{self, ActivityOutcome, HistoryOutcome};
@@ -95,6 +96,10 @@ pub(super) struct ShellState {
     note: Option<String>,
     tasks: VecDeque<Task<()>>,
     subscriptions: Vec<Subscription>,
+    page_subscription: Option<Subscription>,
+    splash_started: Option<std::time::Instant>,
+    splash_task: Option<Task<()>>,
+    splash_keys: Option<Subscription>,
     activity: ActivityVm,
     activity_range: Cell<Range>,
     activity_span: Cell<Option<(usize, usize)>>,
@@ -119,11 +124,16 @@ impl std::fmt::Debug for ShellState {
 
 impl ShellState {
     /// Build the live monitor for `socket` and start its background I/O.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the window constructor sets the shell's launch flags directly"
+    )]
     pub(super) fn new(
         page: Entity<HtmlDocument>,
         socket: PathBuf,
         mode: ThemeMode,
         reduce_motion: bool,
+        show_splash: bool,
         theme: &Theme,
         initial_tab: Tab,
         cx: &mut Context<'_, Self>,
@@ -162,6 +172,10 @@ impl ShellState {
             note: None,
             tasks: VecDeque::new(),
             subscriptions: Vec::new(),
+            page_subscription: None,
+            splash_started: show_splash.then(std::time::Instant::now),
+            splash_task: None,
+            splash_keys: None,
             activity: ActivityVm::Loading,
             activity_range: Cell::new(Range::Hour),
             activity_span: Cell::new(None),
@@ -176,6 +190,7 @@ impl ShellState {
         state.start_live(cx);
         state.start_initial_load(cx);
         state.render_page(cx);
+        state.start_splash(cx);
         if initial_tab != Tab::Connections {
             state.switch_tab(initial_tab, cx);
         }
@@ -190,6 +205,7 @@ impl ShellState {
         page: Entity<HtmlDocument>,
         mode: ThemeMode,
         reduce_motion: bool,
+        show_splash: bool,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -221,6 +237,10 @@ impl ShellState {
             note: None,
             tasks: VecDeque::new(),
             subscriptions: Vec::new(),
+            page_subscription: None,
+            splash_started: show_splash.then(std::time::Instant::now),
+            splash_task: None,
+            splash_keys: None,
             activity: ActivityVm::Loading,
             activity_range: Cell::new(Range::Hour),
             activity_span: Cell::new(None),
@@ -233,6 +253,7 @@ impl ShellState {
         };
         state.wire_page(cx);
         state.render_page(cx);
+        state.start_splash(cx);
         state
     }
 
@@ -263,7 +284,84 @@ impl ShellState {
                 }
             },
         );
-        self.subscriptions.push(sub);
+        self.page_subscription = Some(sub);
+    }
+
+    /// Start the splash: any key skips it, and a one-shot timer for the zoom
+    /// plus a small grace removes the overlay (the GPUI animation clock starts
+    /// at the first painted frame, later than the shell's splash start).
+    fn start_splash(&mut self, cx: &mut Context<'_, Self>) {
+        if self.splash_started.is_none() {
+            return;
+        }
+        let weak = cx.weak_entity();
+        self.splash_keys = Some(cx.intercept_keystrokes(move |_event, _window, cx| {
+            let _ = weak.update(cx, Self::dismiss_splash);
+        }));
+        let task = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(splash::DURATION + splash::REMOVE_GRACE)
+                .await;
+            let _ = this.update(cx, Self::dismiss_splash);
+        });
+        self.splash_task = Some(task);
+    }
+
+    /// Remove the overlay and stop listening for the skip key. Idempotent, so
+    /// a click, a key and the timer can race safely.
+    fn dismiss_splash(&mut self, cx: &mut Context<'_, Self>) {
+        if self.splash_started.take().is_none() {
+            return;
+        }
+        self.splash_task = None;
+        self.splash_keys = None;
+        cx.notify();
+    }
+
+    /// Build the monitor HTML for the current state.
+    fn page_html(&self, cx: &App) -> String {
+        let vm = self.model.read(cx).vm();
+        let inspector = self.model.read(cx).inspector_vm();
+        let map_vm = if self.tab == Tab::Map {
+            let model = self.model.read(cx);
+            Some(build_map(
+                model.events(),
+                bundled_basemap(),
+                &self.country,
+                self.home,
+                self.loading,
+            ))
+        } else {
+            None
+        };
+        let editing_rule = self.editing.as_ref().map(|(name, _)| name.as_str());
+        let editing_description = self
+            .editing
+            .as_ref()
+            .map_or("", |(_, description)| description.as_str());
+        let bumps = self.activity_bumps.replace([false; 4]);
+        let view = ShellRender {
+            tab: self.tab,
+            daemon: self.daemon,
+            dropped_events: self.dropped_events,
+            mode: &self.agent_mode,
+            vm: &vm,
+            inspector: inspector.as_ref(),
+            editing_rule,
+            editing_description,
+            country: &self.country,
+            history_more: self.history_more,
+            loading: self.loading,
+            note: self.note.as_deref(),
+            activity: chart::ActivityRender {
+                vm: &self.activity,
+                range: self.activity_range.get(),
+                bumps,
+                span: self.activity_span.get(),
+            },
+            map: map_vm.as_ref(),
+        };
+        html::document(&view, self.mode, self.reduce_motion)
     }
 
     fn bind_handlers(&self, cx: &mut Context<'_, Self>) -> Result<(), String> {
@@ -570,48 +668,7 @@ impl ShellState {
     }
 
     fn render_page(&self, cx: &mut Context<'_, Self>) {
-        let vm = self.model.read(cx).vm();
-        let inspector = self.model.read(cx).inspector_vm();
-        let map_vm = if self.tab == Tab::Map {
-            let model = self.model.read(cx);
-            Some(build_map(
-                model.events(),
-                bundled_basemap(),
-                &self.country,
-                self.home,
-                self.loading,
-            ))
-        } else {
-            None
-        };
-        let editing_rule = self.editing.as_ref().map(|(name, _)| name.as_str());
-        let editing_description = self
-            .editing
-            .as_ref()
-            .map_or("", |(_, description)| description.as_str());
-        let bumps = self.activity_bumps.replace([false; 4]);
-        let view = ShellRender {
-            tab: self.tab,
-            daemon: self.daemon,
-            dropped_events: self.dropped_events,
-            mode: &self.agent_mode,
-            vm: &vm,
-            inspector: inspector.as_ref(),
-            editing_rule,
-            editing_description,
-            country: &self.country,
-            history_more: self.history_more,
-            loading: self.loading,
-            note: self.note.as_deref(),
-            activity: chart::ActivityRender {
-                vm: &self.activity,
-                range: self.activity_range.get(),
-                bumps,
-                span: self.activity_span.get(),
-            },
-            map: map_vm.as_ref(),
-        };
-        let html = html::document(&view, self.mode, self.reduce_motion);
+        let html = self.page_html(cx);
         let page = self.page.clone();
         if let Err(error) = page.update(cx, |doc, cx| doc.set_html(&html, cx)) {
             tracing::warn!(%error, "monitor page update failed");
@@ -1472,18 +1529,42 @@ fn submit_value(kind: &DomEventKind, name: &str) -> Option<String> {
 }
 
 impl Render for ShellState {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let root = div()
+            .relative()
             .size_full()
             .min_w_0()
             .min_h_0()
-            .child(self.page.clone())
+            .child(self.page.clone());
+        if self.splash_started.is_none() {
+            return root;
+        }
+        let dismiss = cx.listener(
+            |state: &mut Self,
+             _event: &gpui::MouseDownEvent,
+             _window: &mut Window,
+             cx: &mut Context<'_, Self>| state.dismiss_splash(cx),
+        );
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .size_full()
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, dismiss)
+            .with_animation(
+                "monitor-splash",
+                Animation::new(splash::DURATION).with_easing(splash::ease_in),
+                |layer, progress| layer.child(splash::overlay(progress)),
+            );
+        root.child(overlay)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
+
+    use std::time::Duration;
 
     use gpui::{TestAppContext, VisualTestContext, px};
 
@@ -1559,7 +1640,7 @@ mod tests {
         )?;
         let (harness, vcx) = cx.add_window_view(move |_, cx| Harness {
             state: cx.new(|cx| {
-                ShellState::new_detached(model, page, ThemeMode::Dark, false, &theme, cx)
+                ShellState::new_detached(model, page, ThemeMode::Dark, false, false, &theme, cx)
             }),
         });
         Ok((harness, vcx))
@@ -1715,8 +1796,9 @@ mod tests {
         Ok(ActivityChart::new(history).load(Range::Hour, &chart_now)?)
     }
 
-    fn open_empty_shell(
+    fn open_empty_shell_with_splash(
         cx: &mut TestAppContext,
+        show_splash: bool,
     ) -> Result<(Entity<Harness>, &mut VisualTestContext), Box<dyn std::error::Error>> {
         let model = cx.update(|cx| cx.new(|_| ConnectionsModel::new()));
         let theme = Theme::load(ThemeMode::Dark)?;
@@ -1728,10 +1810,71 @@ mod tests {
         )?;
         let (harness, vcx) = cx.add_window_view(move |_, cx| Harness {
             state: cx.new(|cx| {
-                ShellState::new_detached(model, page, ThemeMode::Dark, false, &theme, cx)
+                ShellState::new_detached(
+                    model,
+                    page,
+                    ThemeMode::Dark,
+                    false,
+                    show_splash,
+                    &theme,
+                    cx,
+                )
             }),
         });
         Ok((harness, vcx))
+    }
+
+    fn open_empty_shell(
+        cx: &mut TestAppContext,
+    ) -> Result<(Entity<Harness>, &mut VisualTestContext), Box<dyn std::error::Error>> {
+        open_empty_shell_with_splash(cx, false)
+    }
+
+    fn splash_active(vcx: &VisualTestContext, harness: &Entity<Harness>) -> bool {
+        vcx.read(|cx| harness.read(cx).state.read(cx).splash_started.is_some())
+    }
+
+    #[test]
+    fn splash_overlay_is_active_at_start_and_removed_after_the_zoom() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        assert!(splash_active(vcx, &harness), "curtain at start");
+        let page = vcx.read(|cx| harness.read(cx).state.read(cx).page.clone());
+        assert!(
+            vcx.update(|_window, cx| page
+                .read(cx)
+                .handle()
+                .query_selector(cx, ".conn-list")
+                .map(|node| node.is_some())
+                .map_err(|error| error.to_string()))?,
+            "the live UI is present beneath the curtain"
+        );
+        vcx.executor()
+            .advance_clock(splash::DURATION + splash::REMOVE_GRACE + Duration::from_millis(50));
+        vcx.run_until_parked();
+        assert!(
+            !splash_active(vcx, &harness),
+            "curtain leaves after the zoom"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn no_splash_overlay_when_the_launch_skips_it() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, false)?;
+        assert!(!splash_active(vcx, &harness));
+        Ok(())
+    }
+
+    #[test]
+    fn any_key_skips_the_splash() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        assert!(splash_active(vcx, &harness));
+        vcx.simulate_keystrokes("a");
+        assert!(!splash_active(vcx, &harness), "a key dismisses the curtain");
+        Ok(())
     }
 
     fn tile_text(
