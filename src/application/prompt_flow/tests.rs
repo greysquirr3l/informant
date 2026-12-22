@@ -21,6 +21,7 @@ struct FakeNotifier {
     calls: Mutex<Vec<Call>>,
     next: AtomicU32,
     no_actions: bool,
+    fail_show: bool,
 }
 
 impl FakeNotifier {
@@ -40,6 +41,9 @@ impl Notifier for Arc<FakeNotifier> {
         spec: NotificationSpec,
         replaces: Option<NotificationId>,
     ) -> impl Future<Output = Result<NotificationId, NotifyError>> + Send {
+        if self.fail_show {
+            return std::future::ready(Err(NotifyError::Unavailable("test".into())));
+        }
         self.record(Call::Show(spec.body, replaces));
         let id = replaces
             .unwrap_or_else(|| NotificationId(self.next.fetch_add(1, Ordering::SeqCst) + 100));
@@ -55,21 +59,42 @@ impl Notifier for Arc<FakeNotifier> {
 }
 
 #[derive(Debug, Default)]
-struct FakeLauncher(Mutex<Vec<PromptId>>);
+struct FakeLauncher {
+    opened: Mutex<Vec<PromptId>>,
+    fail: bool,
+}
 
 impl FakeLauncher {
     fn opened(&self) -> Vec<PromptId> {
-        self.0.lock().map_or_default(|v| v.clone())
+        self.opened.lock().map_or_default(|v| v.clone())
     }
 }
 
 impl WindowLauncher for Arc<FakeLauncher> {
     fn open_prompt(&self, id: PromptId) -> Result<(), LaunchError> {
-        self.0
+        if self.fail {
+            return Err(LaunchError("test".into()));
+        }
+        self.opened
             .lock()
             .map_err(|e| LaunchError(e.to_string()))?
             .push(id);
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct FakeTone(Arc<AtomicU32>);
+
+impl FakeTone {
+    fn count(&self) -> u32 {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+impl PromptTone for FakeTone {
+    fn prompt_presented(&self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -84,22 +109,32 @@ impl NanoClock for TestClock {
 
 const DEFAULT: Decision = Decision::once(Verdict::Deny);
 
-type Flow = PromptFlow<Arc<FakeNotifier>, Arc<FakeLauncher>, TestClock>;
+type Flow = PromptFlow<Arc<FakeNotifier>, Arc<FakeLauncher>, TestClock, FakeTone>;
 
 struct Rig {
     flow: Arc<Flow>,
     notifier: Arc<FakeNotifier>,
     launcher: Arc<FakeLauncher>,
     clock: TestClock,
+    tone: FakeTone,
 }
 
 fn rig(no_actions: bool, max_open: usize) -> Rig {
+    rig_with(no_actions, max_open, false, false)
+}
+
+fn rig_with(no_actions: bool, max_open: usize, fail_show: bool, fail_launch: bool) -> Rig {
     let notifier = Arc::new(FakeNotifier {
         no_actions,
+        fail_show,
         ..FakeNotifier::default()
     });
-    let launcher = Arc::new(FakeLauncher::default());
+    let launcher = Arc::new(FakeLauncher {
+        fail: fail_launch,
+        ..FakeLauncher::default()
+    });
     let clock = TestClock::default();
+    let tone = FakeTone::default();
     let limits = PromptLimits {
         max_open,
         ..PromptLimits::default()
@@ -113,12 +148,14 @@ fn rig(no_actions: bool, max_open: usize) -> Rig {
             default_decision: DEFAULT,
             utc_offset_secs: 0,
         },
+        tone.clone(),
     ));
     Rig {
         flow,
         notifier,
         launcher,
         clock,
+        tone,
     }
 }
 
@@ -178,6 +215,7 @@ async fn duplicates_replace_and_one_answer_resolves_all() -> R {
     let b = spawn_ask(&r, conn("example.com", 443)?);
     settle().await;
     assert_eq!(r.flow.pending_count(), 1);
+    assert_eq!(r.tone.count(), 1, "one tone for the newly raised prompt");
     let calls = r.notifier.calls();
     assert!(matches!(
         calls.get(1),
@@ -270,6 +308,7 @@ async fn flood_beyond_max_open_gets_default_without_growth() -> R {
     assert_eq!(r.flow.pending_count(), 3);
     assert_eq!(r.flow.slot_count(), 3);
     assert_eq!(shown_count(&r.notifier), 3);
+    assert_eq!(r.tone.count(), 3, "only the raised prompts tone");
     for h in held {
         h.abort();
     }
@@ -294,6 +333,11 @@ async fn waiter_cap_is_sixteen() -> R {
         .map(|s| s.waiters.len())
         .sum::<usize>();
     assert_eq!(waiters, MAX_WAITERS);
+    assert_eq!(
+        r.tone.count(),
+        1,
+        "coalesced and immediate asks do not tone"
+    );
     for h in held {
         h.abort();
     }
@@ -314,6 +358,7 @@ async fn closed_without_action_leaves_prompt_open_and_next_duplicate_reshows() -
         r.notifier.calls().get(1),
         Some(Call::Show(_, None))
     ));
+    assert_eq!(r.tone.count(), 1, "reshowing a prompt does not re-tone");
     a.abort();
     b.abort();
     Ok(())
@@ -331,6 +376,7 @@ async fn details_opens_window_and_does_not_answer() -> R {
     assert_eq!(out, ActionOutcome::WindowRequested);
     assert_eq!(r.launcher.opened(), vec![PromptId(1)]);
     assert_eq!(r.flow.pending_count(), 1);
+    assert_eq!(r.tone.count(), 1, "reopening the window does not re-tone");
     assert!(!a.is_finished());
     a.abort();
     Ok(())
@@ -343,7 +389,43 @@ async fn server_without_actions_opens_the_window_instead() -> R {
     settle().await;
     assert_eq!(shown_count(&r.notifier), 0);
     assert_eq!(r.launcher.opened(), vec![PromptId(1)]);
+    assert_eq!(r.tone.count(), 1, "the launched window presents the prompt");
     assert!(!a.is_finished());
+    a.abort();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn notification_failure_falls_back_to_window_and_tones_once() -> R {
+    let r = rig_with(false, 8, true, false);
+    let a = spawn_ask(&r, conn("example.com", 443)?);
+    settle().await;
+    assert_eq!(shown_count(&r.notifier), 0);
+    assert_eq!(r.launcher.opened(), vec![PromptId(1)]);
+    assert_eq!(r.tone.count(), 1);
+    assert!(!a.is_finished());
+    a.abort();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn both_presentation_failures_play_no_tone() -> R {
+    let r = rig_with(false, 8, true, true);
+    let a = spawn_ask(&r, conn("example.com", 443)?);
+    settle().await;
+    assert_eq!(shown_count(&r.notifier), 0);
+    assert_eq!(r.launcher.opened(), Vec::new());
+    assert_eq!(r.tone.count(), 0);
+    a.abort();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn window_only_launch_failure_plays_no_tone() -> R {
+    let r = rig_with(true, 8, false, true);
+    let a = spawn_ask(&r, conn("example.com", 443)?);
+    settle().await;
+    assert_eq!(r.tone.count(), 0);
     a.abort();
     Ok(())
 }

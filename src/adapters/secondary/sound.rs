@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use tracing::warn;
 
@@ -62,6 +62,15 @@ fn first(counter: &AtomicU32) -> bool {
         .is_ok()
 }
 
+/// Resets the in-flight flag when the helper thread finishes or unwinds.
+struct InFlight(Arc<AtomicBool>);
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Spawns a short-lived WAV player without blocking the caller.
 #[derive(Debug, Clone)]
 pub struct SoundPlayer {
@@ -69,6 +78,7 @@ pub struct SoundPlayer {
     program: Option<PathBuf>,
     missing_warnings: Arc<AtomicU32>,
     failure_warnings: Arc<AtomicU32>,
+    playing: Arc<AtomicBool>,
 }
 
 impl SoundPlayer {
@@ -81,6 +91,7 @@ impl SoundPlayer {
             program,
             missing_warnings: Arc::new(AtomicU32::new(0)),
             failure_warnings: Arc::new(AtomicU32::new(0)),
+            playing: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -116,13 +127,23 @@ impl SoundPlayer {
             }
             return;
         };
+        if self.playing.swap(true, Ordering::AcqRel) {
+            return;
+        }
         let dir = self.dir.clone();
         let failures = Arc::clone(&self.failure_warnings);
+        let guard = InFlight(Arc::clone(&self.playing));
         let spawned = std::thread::Builder::new()
             .name("informant-sound".into())
-            .spawn(move || play_blocking(&program, &dir, tone, &failures));
-        if spawned.is_err() && first(&self.failure_warnings) {
-            warn!("could not start the notification sound thread; sounds stay silent");
+            .spawn(move || {
+                let _guard = guard;
+                play_blocking(&program, &dir, tone, &failures);
+            });
+        if spawned.is_err() {
+            self.playing.store(false, Ordering::Release);
+            if first(&self.failure_warnings) {
+                warn!("could not start the notification sound thread; sounds stay silent");
+            }
         }
     }
 
@@ -137,6 +158,12 @@ impl SoundPlayer {
     pub(crate) fn failure_warnings(&self) -> u32 {
         self.failure_warnings.load(Ordering::Relaxed)
     }
+
+    /// Whether a player helper thread is currently running.
+    #[cfg(test)]
+    pub(crate) fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::Acquire)
+    }
 }
 
 fn play_blocking(program: &Path, dir: &Path, tone: SoundTone, failures: &AtomicU32) {
@@ -144,10 +171,17 @@ fn play_blocking(program: &Path, dir: &Path, tone: SoundTone, failures: &AtomicU
     if !wav.exists() {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true).mode(DIR_MODE);
-        let written = builder
-            .create(dir)
-            .and_then(|()| fs::write(&wav, wav_bytes(tone)));
+        let tmp = dir.join(format!(
+            "sound-{}.wav.tmp-{}",
+            tone.as_str(),
+            std::process::id()
+        ));
+        let written = builder.create(dir).and_then(|()| {
+            fs::write(&tmp, wav_bytes(tone))?;
+            fs::rename(&tmp, &wav)
+        });
         if let Err(error) = written {
+            let _ = fs::remove_file(&tmp);
             if first(failures) {
                 warn!(
                     %error,
@@ -253,6 +287,70 @@ mod tests {
         assert_eq!(player.failure_warnings(), 1);
         // The tone file was still written under the runtime directory.
         assert!(player.wav_path(SoundTone::Chime).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_running_player_drops_new_sounds_until_it_finishes() -> R {
+        let tmp = tempfile::tempdir()?;
+        let log = tmp.path().join("player.log");
+        let release = tmp.path().join("release");
+        let script = tmp.path().join("blocking-player");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf 'start %s\\n' \"$1\" >> {:?}\nwhile [ ! -f {:?} ]; do sleep 0.01; done\nprintf 'end\\n' >> {:?}\n",
+                log.display().to_string(),
+                release.display().to_string(),
+                log.display().to_string()
+            ),
+        )?;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755))?;
+        let sounds = tmp.path().join("runtime/informant");
+        let player = SoundPlayer::with_command(&sounds, &script);
+        player.play(SoundTone::Chime);
+        let start = Instant::now();
+        while !log.exists() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        player.play(SoundTone::Blip);
+        std::thread::sleep(Duration::from_millis(100));
+        let running = fs::read_to_string(&log)?;
+        assert_eq!(
+            running.lines().count(),
+            1,
+            "a new sound must be dropped while the player runs: {running:?}"
+        );
+        fs::write(&release, b"go")?;
+        let start = Instant::now();
+        while player.is_playing() && start.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!player.is_playing(), "the blocked player did not finish");
+        let finished = fs::read_to_string(&log)?;
+        assert_eq!(finished.lines().count(), 2, "{finished:?}");
+        player.play(SoundTone::Blip);
+        let start = Instant::now();
+        while (player.is_playing() || fs::read_to_string(&log)?.lines().count() < 4)
+            && start.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let after = fs::read_to_string(&log)?;
+        let lines: Vec<&str> = after.lines().collect();
+        assert_eq!(lines.len(), 4, "{after:?}");
+        assert!(
+            lines
+                .first()
+                .is_some_and(|line| line.ends_with("sound-chime.wav"))
+        );
+        assert_eq!(lines.get(1), Some(&"end"));
+        assert!(
+            lines
+                .get(2)
+                .is_some_and(|line| line.ends_with("sound-blip.wav"))
+        );
+        assert_eq!(lines.get(3), Some(&"end"));
         Ok(())
     }
 

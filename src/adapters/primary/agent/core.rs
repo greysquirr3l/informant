@@ -19,7 +19,9 @@ use crate::application::ingest_stats::StatsSnapshot;
 use crate::application::mode_gateway::SilentRecorder;
 use crate::application::pause_filtering::ModeController;
 use crate::application::profiles::ProfileService;
-use crate::application::prompt_flow::{LaunchError, NanoClock, PromptFlow, WindowLauncher};
+use crate::application::prompt_flow::{
+    LaunchError, NanoClock, PromptFlow, PromptTone, WindowLauncher,
+};
 use crate::application::prompt_notify::{NotificationId, NotificationSpec, Notifier, NotifyError};
 use crate::application::record_alert::AlertRecord;
 use crate::application::record_event::NewEvent;
@@ -110,8 +112,22 @@ impl<W: WindowLauncher + Send + Sync> WindowLauncher for SharedLauncher<W> {
     }
 }
 
+/// Prompt-flow sound port backed by the shared sound gate.
+#[derive(Debug, Clone)]
+pub(crate) struct FlowTone {
+    /// Shared sound gate.
+    pub(crate) sound: Arc<SoundAlerts>,
+}
+
+impl PromptTone for FlowTone {
+    fn prompt_presented(&self) {
+        self.sound.trigger(SoundEvent::Prompt);
+    }
+}
+
 /// The concrete prompt flow type of the agent.
-pub(crate) type Flow<N, W> = PromptFlow<SharedNotifier<N>, SharedLauncher<W>, SystemClock>;
+pub(crate) type Flow<N, W> =
+    PromptFlow<SharedNotifier<N>, SharedLauncher<W>, SystemClock, FlowTone>;
 
 /// `PromptGateway` adapter over the shared flow handle.
 pub(crate) struct FlowGateway<N, W>(pub(crate) Arc<Flow<N, W>>)
@@ -140,34 +156,6 @@ where
     }
 }
 
-/// A [`PromptGateway`] that triggers the prompt sound, then delegates to the
-/// prompt flow.
-///
-/// It decorates the flow rather than the mode gateway on purpose: a silent
-/// mode answers without raising a prompt, and that decision plays its verdict
-/// tone instead.
-pub(crate) struct SoundGateway<G> {
-    /// The gateway that answers or prompts.
-    pub(crate) inner: G,
-    /// Shared sound gate.
-    pub(crate) sound: Arc<SoundAlerts>,
-}
-
-impl<G> std::fmt::Debug for SoundGateway<G> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SoundGateway").finish_non_exhaustive()
-    }
-}
-
-impl<G: crate::application::ask_rule::PromptGateway> crate::application::ask_rule::PromptGateway
-    for SoundGateway<G>
-{
-    fn ask(&self, conn: Connection) -> impl Future<Output = Decision> + Send {
-        self.sound.trigger(SoundEvent::Prompt);
-        self.inner.ask(conn)
-    }
-}
-
 /// Records silently decided connections with `decided_by = silent`.
 #[derive(Debug, Clone)]
 pub(crate) struct SilentEvents {
@@ -179,8 +167,6 @@ pub(crate) struct SilentEvents {
     pub(crate) recent: Arc<RecentDenied>,
     /// Wall clock.
     pub(crate) clock: SystemClock,
-    /// Shared sound gate.
-    pub(crate) sound: Arc<SoundAlerts>,
 }
 
 impl SilentRecorder for SilentEvents {
@@ -195,7 +181,11 @@ impl SilentRecorder for SilentEvents {
         if decision.verdict != Verdict::Allow {
             self.recent.push(conn);
         }
-        self.sound.play_verdict(decision.verdict);
+        // Verdict tones play only from daemon-reported events in
+        // `StatsSink::ingest`: the daemon echoes every connection (including
+        // AskRule-answered silent decisions) in its next Ping, so playing here
+        // would double-tone. The tone arrives with that Ping (~1 s later) and
+        // is lost if the Ping fails, the same loss history already has.
         self.subscribers.publish(event_dto(&event));
         self.ingress.push(event);
     }

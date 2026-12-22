@@ -55,8 +55,8 @@ use crate::domain::value::Verdict;
 use super::clock::SystemClock;
 use super::config::{AgentConfig, AgentError};
 use super::core::{
-    AgentCore, AgentLauncher, BlocklistControllerOf, CoreInner, Flow, FlowGateway,
-    ModeControllerOf, SharedLauncher, SharedNotifier, SilentEvents, SoundGateway,
+    AgentCore, AgentLauncher, BlocklistControllerOf, CoreInner, Flow, FlowGateway, FlowTone,
+    ModeControllerOf, SharedLauncher, SharedNotifier, SilentEvents,
 };
 use super::history::{EventIngress, HistoryWriter, RetentionPolicy};
 use super::profiles::{AgentRuleLink, NetworkAutoSwitch, spawn_network_auto_switch};
@@ -224,8 +224,8 @@ where
     let (cell, mode) = build_mode(&settings_file, &link, clock);
     let retention = Arc::new(Mutex::new(RetentionPolicy::from_settings(&settings)));
     let (ingress, history) = open_history(&config, clock, Arc::clone(&retention)).await?;
-    let flow = build_flow(&config, &services, clock, settings.prompt_limits());
     let sound = build_sound(&config, &services, &settings);
+    let flow = build_flow(&config, &services, clock, settings.prompt_limits(), &sound);
     let (blocklists, scheduler) = build_blocklists(&config, &link, clock)?;
     let subscribers = Subscribers::new();
     let recent = RecentDenied::new();
@@ -265,9 +265,8 @@ where
         subscribers: Arc::clone(&subscribers),
         recent,
         clock,
-        sound: Arc::clone(&sound),
     };
-    let gateway = build_gateway(&flow, cell.clone(), silent, &sound);
+    let gateway = build_gateway(&flow, cell.clone(), silent);
     let service = UiService::new(
         AskRule::new(gateway, clock, AskLimits::default()),
         IngestStats::new(core.clone()),
@@ -440,27 +439,19 @@ fn build_sound<N, W>(
 
 /// Wire the gateway that answers `AskRule`.
 ///
-/// The prompt tone decorates the prompt flow rather than the mode gateway, so
-/// it means "a prompt was raised": a silent mode answers without a prompt and
-/// plays its verdict tone instead.
+/// The prompt tone lives in the prompt flow and fires only when a newly raised
+/// prompt is actually presented; a silent mode answers without a prompt and
+/// plays no prompt tone.
 fn build_gateway<N, W>(
     flow: &Arc<Flow<N, W>>,
     cell: ModeCell,
     silent: SilentEvents,
-    sound: &Arc<SoundAlerts>,
-) -> ModeGateway<SoundGateway<FlowGateway<N, W>>, SilentEvents>
+) -> ModeGateway<FlowGateway<N, W>, SilentEvents>
 where
     N: Notifier + Send + Sync + 'static,
     W: AgentLauncher + Send + Sync + 'static,
 {
-    ModeGateway::new(
-        SoundGateway {
-            inner: FlowGateway(Arc::clone(flow)),
-            sound: Arc::clone(sound),
-        },
-        cell,
-        silent,
-    )
+    ModeGateway::new(FlowGateway(Arc::clone(flow)), cell, silent)
 }
 
 fn build_flow<N, W>(
@@ -468,6 +459,7 @@ fn build_flow<N, W>(
     services: &AgentServices<N, W>,
     clock: SystemClock,
     limits: PromptLimits,
+    sound: &Arc<SoundAlerts>,
 ) -> Arc<Flow<N, W>>
 where
     N: Notifier + Send + Sync + 'static,
@@ -481,6 +473,9 @@ where
         FlowConfig {
             default_decision: Decision::once(Verdict::Deny),
             utc_offset_secs: config.utc_offset_secs,
+        },
+        FlowTone {
+            sound: Arc::clone(sound),
         },
     ))
 }

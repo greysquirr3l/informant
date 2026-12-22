@@ -22,6 +22,7 @@ use crate::application::ipc_commands::{
     WindowCommands,
 };
 use crate::application::ipc_parse::WindowTarget;
+use crate::application::prompt_flow::NanoClock;
 use crate::application::prompt_notify::Notifier;
 use crate::application::record_alert::{AlertLevel, AlertRecord, AlertSink};
 use crate::application::record_event::NewEvent;
@@ -41,6 +42,13 @@ use super::state::{connection_from_row, event_dto, lock};
 
 /// Most alerts kept for diagnostics; the oldest leaves on overflow.
 const ALERTS_CAP: usize = 32;
+
+/// Oldest daemon event timestamp (relative to now) still allowed to tone.
+const TONE_MAX_AGE_NANOS: i64 = 5_000_000_000;
+
+const fn within_tone_window(now_nanos: i64, timestamp_nanos: i64) -> bool {
+    now_nanos.saturating_sub(timestamp_nanos) <= TONE_MAX_AGE_NANOS
+}
 
 /// Insert or replace `rule` in the cached rule set. A new name is refused
 /// once the cache holds `cap` entries, so a stream of `ChangeRule` saves
@@ -533,12 +541,18 @@ where
 {
     fn ingest(&self, stats: StatsSnapshot, events: Vec<NewEvent>) {
         *lock(&self.inner.stats) = stats;
+        let now = self.inner.clock.now_nanos();
         for event in events {
             if event.row.verdict != Verdict::Allow {
                 let connection = connection_from_row(&event.row, event.uid);
                 self.inner.recent.push(&connection);
             }
-            self.inner.sound.play_verdict(event.row.verdict);
+            // The single source of verdict tones is daemon-reported events:
+            // the daemon echoes every connection, including AskRule answers.
+            // A backlog event from a reconnect is too old to announce.
+            if within_tone_window(now, event.row.timestamp_nanos) {
+                self.inner.sound.play_verdict(event.row.verdict);
+            }
             self.inner.subscribers.publish(event_dto(&event));
             self.inner.ingress.push(event);
         }
@@ -699,5 +713,16 @@ mod tests {
             .ok_or("missing one")?;
         assert!(!one.enabled);
         Ok(())
+    }
+
+    #[test]
+    fn only_recent_events_are_inside_the_tone_window() {
+        let now = 1_800_000_000_000_000_000_i64;
+        assert!(within_tone_window(now, now));
+        assert!(within_tone_window(now, now - 5_000_000_000));
+        assert!(!within_tone_window(now, now - 5_000_000_001));
+        assert!(!within_tone_window(now, 1_700_000_000_000_000_000));
+        // A timestamp slightly ahead of the local clock stays fresh.
+        assert!(within_tone_window(now, now + 1_000_000_000));
     }
 }

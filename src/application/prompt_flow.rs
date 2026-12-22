@@ -12,7 +12,7 @@
 //! The periodic timer that calls [`PromptFlow::on_tick`] is owned by the agent
 //! wiring, not by this module. The real window launcher (spawning
 //! `informant prompt <id>`) is also wired there; this module only declares the
-//! [`WindowLauncher`] port.
+//! [`WindowLauncher`] and [`PromptTone`] ports.
 
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -50,6 +50,12 @@ pub trait WindowLauncher: Sync {
 pub trait NanoClock: Sync {
     /// Current time in nanoseconds since the unix epoch.
     fn now_nanos(&self) -> i64;
+}
+
+/// Port: play the prompt tone when a newly raised prompt is presented.
+pub trait PromptTone: Sync {
+    /// A new prompt was actually shown to the user. Must not block.
+    fn prompt_presented(&self);
 }
 
 /// Receiver of raw notification events, implemented by the flow and driven by
@@ -133,15 +139,16 @@ enum Plan {
 
 /// Owns the prompt queue and drives notifications for it.
 #[derive(Debug)]
-pub struct PromptFlow<N: Notifier, W: WindowLauncher, K: NanoClock> {
+pub struct PromptFlow<N: Notifier, W: WindowLauncher, K: NanoClock, T: PromptTone> {
     notifier: N,
     launcher: W,
     clock: K,
+    tone: T,
     config: FlowConfig,
     state: Mutex<State>,
 }
 
-impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
+impl<N: Notifier, W: WindowLauncher, K: NanoClock, T: PromptTone> PromptFlow<N, W, K, T> {
     /// Build a flow with an empty queue.
     pub fn new(
         notifier: N,
@@ -149,11 +156,13 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
         clock: K,
         limits: PromptLimits,
         config: FlowConfig,
+        tone: T,
     ) -> Self {
         Self {
             notifier,
             launcher,
             clock,
+            tone,
             config,
             state: Mutex::new(State {
                 queue: PromptQueue::new(limits),
@@ -310,9 +319,8 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
     ) {
         let mode = presentation(self.notifier.supports_actions().await);
         if mode == Presentation::WindowOnly {
-            if new_prompt {
-                // A launch failure leaves the prompt to the deadline default.
-                let _ = self.launcher.open_prompt(prompt);
+            if new_prompt && self.launcher.open_prompt(prompt).is_ok() {
+                self.tone.prompt_presented();
             }
             return;
         }
@@ -324,6 +332,9 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
             .await
         {
             Ok(nid) => {
+                if new_prompt {
+                    self.tone.prompt_presented();
+                }
                 let stale = {
                     let mut st = self.lock();
                     st.slots
@@ -339,7 +350,11 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
                 }
             }
             Err(_) if new_prompt => {
-                let _ = self.launcher.open_prompt(prompt);
+                // The notification server failed; a window launch is the
+                // fallback presentation and only then does the prompt tone play.
+                if self.launcher.open_prompt(prompt).is_ok() {
+                    self.tone.prompt_presented();
+                }
             }
             Err(_) => {}
         }
@@ -428,7 +443,9 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptFlow<N, W, K> {
     }
 }
 
-impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptGateway for PromptFlow<N, W, K> {
+impl<N: Notifier, W: WindowLauncher, K: NanoClock, T: PromptTone> PromptGateway
+    for PromptFlow<N, W, K, T>
+{
     async fn ask(&self, conn: Connection) -> Decision {
         match self.plan(conn) {
             Plan::Immediate(d) => d,
@@ -449,8 +466,8 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock> PromptGateway for PromptFlow<
     }
 }
 
-impl<N: Notifier + Send, W: WindowLauncher + Send, K: NanoClock + Send> ActionSink
-    for PromptFlow<N, W, K>
+impl<N: Notifier + Send, W: WindowLauncher + Send, K: NanoClock + Send, T: PromptTone + Send>
+    ActionSink for PromptFlow<N, W, K, T>
 {
     async fn action(&self, id: NotificationId, key: ActionKey) {
         let _ = self.on_action(id, key).await;
