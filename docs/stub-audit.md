@@ -229,8 +229,12 @@ No trait was added and `domain/` is untouched.
   - monitor cold-start budget miss (T26);
   - zoom-through-text splash (T19) — owned by T19 at audit time; it has since
     shipped as a native GPUI alpha-cutout overlay with a hold-then-zoom reveal
-    (see `docs/css-techniques.md`). The reveal has not been re-measured since
-    this change; the orchestrator records it live and updates the numbers;
+    (see `docs/css-techniques.md`). The reveal has since been measured live in
+    a release build (3 splash runs, 2 no-splash baselines): overlay painted on
+    every frame, hold 325.6-376.3 ms (floor-limited), zoom 1065.7-1093.0 ms and
+    no per-frame cost over the baseline (zoom p50 36.7-37.4 ms against
+    36.5-36.6 ms). Every frame interval in every run exceeded 16.7 ms, so the
+    120 Hz / 8.3 ms budget stays unclaimed; see `docs/performance.md`;
   - optional Control Center window (T30) and connection map (T31).
 - `gui/blocklists.rs` `view_api_is_reachable` test: its four methods are all called
   by the monitor shell (`monitor/shell.rs:723-728`), so the test is redundant but
