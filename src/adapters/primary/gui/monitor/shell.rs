@@ -10,10 +10,11 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use gpui::{
-    Animation, AnimationExt as _, App, AppContext as _, Context, Entity, Render, Subscription,
-    Task, WeakEntity, Window, div, prelude::*,
+    App, AppContext as _, Context, Entity, Render, Subscription, Task, WeakEntity, Window, div,
+    prelude::*,
 };
 use sparklemotion::adapters::primary::document::{DocumentEvent, DomEventKind, HtmlDocument};
 use sparklemotion::domain::ids::NodeId;
@@ -53,6 +54,15 @@ const MAX_TASKS: usize = 16;
 const CHART_REPAINT_NANOS: i64 = 1_000_000_000;
 /// Window after a drop during which a click is the drag's release, not a pick.
 const CHART_CLICK_GUARD_NANOS: i64 = 250_000_000;
+
+/// Whether the splash has a next-frame callback queued.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplashFrame {
+    /// No callback is queued for the next frame.
+    Idle,
+    /// A next-frame callback is queued to tick the splash clocks.
+    Armed,
+}
 
 /// What a completed agent command should update on success.
 #[derive(Debug, Clone)]
@@ -97,9 +107,9 @@ pub(super) struct ShellState {
     tasks: VecDeque<Task<()>>,
     subscriptions: Vec<Subscription>,
     page_subscription: Option<Subscription>,
-    splash_started: Option<std::time::Instant>,
-    splash_task: Option<Task<()>>,
+    splash: Option<splash::SplashState>,
     splash_keys: Option<Subscription>,
+    splash_frame: SplashFrame,
     activity: ActivityVm,
     activity_range: Cell<Range>,
     activity_span: Cell<Option<(usize, usize)>>,
@@ -173,9 +183,9 @@ impl ShellState {
             tasks: VecDeque::new(),
             subscriptions: Vec::new(),
             page_subscription: None,
-            splash_started: show_splash.then(std::time::Instant::now),
-            splash_task: None,
+            splash: show_splash.then(splash::SplashState::new),
             splash_keys: None,
+            splash_frame: SplashFrame::Idle,
             activity: ActivityVm::Loading,
             activity_range: Cell::new(Range::Hour),
             activity_span: Cell::new(None),
@@ -238,9 +248,9 @@ impl ShellState {
             tasks: VecDeque::new(),
             subscriptions: Vec::new(),
             page_subscription: None,
-            splash_started: show_splash.then(std::time::Instant::now),
-            splash_task: None,
+            splash: show_splash.then(splash::SplashState::new),
             splash_keys: None,
+            splash_frame: SplashFrame::Idle,
             activity: ActivityVm::Loading,
             activity_range: Cell::new(Range::Hour),
             activity_span: Cell::new(None),
@@ -287,34 +297,69 @@ impl ShellState {
         self.page_subscription = Some(sub);
     }
 
-    /// Start the splash: any key skips it, and a one-shot timer for the zoom
-    /// plus a small grace removes the overlay (the GPUI animation clock starts
-    /// at the first painted frame, later than the shell's splash start).
+    /// Install the key interception for the splash. There is no
+    /// construction-time timer: the hold and zoom clocks are driven from the
+    /// per-frame callback that `Render::render` arms once the first frame is
+    /// drawn.
     fn start_splash(&mut self, cx: &mut Context<'_, Self>) {
-        if self.splash_started.is_none() {
+        if self.splash.is_none() {
             return;
         }
         let weak = cx.weak_entity();
         self.splash_keys = Some(cx.intercept_keystrokes(move |_event, _window, cx| {
             let _ = weak.update(cx, Self::dismiss_splash);
         }));
-        let task = cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(splash::DURATION + splash::REMOVE_GRACE)
-                .await;
-            let _ = this.update(cx, Self::dismiss_splash);
-        });
-        self.splash_task = Some(task);
     }
 
-    /// Remove the overlay and stop listening for the skip key. Idempotent, so
-    /// a click, a key and the timer can race safely.
+    /// A click or key during the splash: end the hold and start the zoom, or
+    /// jump straight to the end while zooming. Idempotent once the overlay is
+    /// gone, so a click, a key and completion can race safely.
     fn dismiss_splash(&mut self, cx: &mut Context<'_, Self>) {
-        if self.splash_started.take().is_none() {
+        let now = cx.background_executor().now();
+        let Some(state) = self.splash.as_mut() else {
             return;
+        };
+        state.activate(now);
+        self.advance_splash(now, cx);
+    }
+
+    /// The shell's first data load has settled (history page loaded or an
+    /// error state reached); the hold may now end after its minimum floor.
+    fn splash_ready(&mut self, cx: &mut Context<'_, Self>) {
+        let now = cx.background_executor().now();
+        let Some(state) = self.splash.as_mut() else {
+            return;
+        };
+        state.mark_ready();
+        self.advance_splash(now, cx);
+    }
+
+    /// Runs after the first rendered frame (and every frame while the splash
+    /// is active): starts the hold clock on the first call, then advances both
+    /// clocks from wall-clock elapsed time.
+    fn splash_next_frame(&mut self, cx: &mut Context<'_, Self>) {
+        self.splash_frame = SplashFrame::Idle;
+        let now = cx.background_executor().now();
+        let Some(state) = self.splash.as_mut() else {
+            return;
+        };
+        state.mark_on_screen(now);
+        self.advance_splash(now, cx);
+    }
+
+    /// Advance the splash clocks and remove the overlay and key interception
+    /// only once the zoom completes. Always notifies so the overlay repaints
+    /// for the current phase.
+    fn advance_splash(&mut self, now: Instant, cx: &mut Context<'_, Self>) {
+        let Some(state) = self.splash.as_mut() else {
+            return;
+        };
+        state.tick(now);
+        let done = matches!(state.phase(), splash::SplashPhase::Done);
+        if done {
+            self.splash = None;
+            self.splash_keys = None;
         }
-        self.splash_task = None;
-        self.splash_keys = None;
         cx.notify();
     }
 
@@ -469,6 +514,7 @@ impl ShellState {
         }
         self.loading = false;
         self.sync_model(cx);
+        self.splash_ready(cx);
     }
 
     fn store_activity(&mut self, outcome: ActivityOutcome) {
@@ -1529,15 +1575,27 @@ fn submit_value(kind: &DomEventKind, name: &str) -> Option<String> {
 }
 
 impl Render for ShellState {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let root = div()
             .relative()
             .size_full()
             .min_w_0()
             .min_h_0()
             .child(self.page.clone());
-        if self.splash_started.is_none() {
+        let now = cx.background_executor().now();
+        let progress = self.splash.as_ref().and_then(|state| {
+            if matches!(state.phase(), splash::SplashPhase::Done) {
+                None
+            } else {
+                Some(state.progress(now))
+            }
+        });
+        let Some(progress) = progress else {
             return root;
+        };
+        if self.splash_frame == SplashFrame::Idle {
+            self.splash_frame = SplashFrame::Armed;
+            cx.on_next_frame(window, |state, _window, cx| state.splash_next_frame(cx));
         }
         let dismiss = cx.listener(
             |state: &mut Self,
@@ -1551,11 +1609,7 @@ impl Render for ShellState {
             .size_full()
             .occlude()
             .on_mouse_down(gpui::MouseButton::Left, dismiss)
-            .with_animation(
-                "monitor-splash",
-                Animation::new(splash::DURATION).with_easing(splash::ease_in),
-                |layer, progress| layer.child(splash::overlay(progress)),
-            );
+            .child(splash::overlay(progress));
         root.child(overlay)
     }
 }
@@ -1566,7 +1620,7 @@ mod tests {
 
     use std::time::Duration;
 
-    use gpui::{TestAppContext, VisualTestContext, px};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, px};
 
     use super::super::probe;
     use super::*;
@@ -1831,7 +1885,76 @@ mod tests {
     }
 
     fn splash_active(vcx: &VisualTestContext, harness: &Entity<Harness>) -> bool {
-        vcx.read(|cx| harness.read(cx).state.read(cx).splash_started.is_some())
+        vcx.read(|cx| harness.read(cx).state.read(cx).splash.is_some())
+    }
+
+    fn splash_phase(
+        vcx: &VisualTestContext,
+        harness: &Entity<Harness>,
+    ) -> Option<splash::SplashPhase> {
+        vcx.read(|cx| {
+            harness
+                .read(cx)
+                .state
+                .read(cx)
+                .splash
+                .as_ref()
+                .map(splash::SplashState::phase)
+        })
+    }
+
+    fn splash_progress(vcx: &VisualTestContext, harness: &Entity<Harness>) -> Option<f32> {
+        let now = vcx.executor().now();
+        vcx.read(|cx| {
+            harness
+                .read(cx)
+                .state
+                .read(cx)
+                .splash
+                .as_ref()
+                .map(|state| state.progress(now))
+        })
+    }
+
+    fn shell_state(vcx: &VisualTestContext, harness: &Entity<Harness>) -> Entity<ShellState> {
+        vcx.read(|cx| harness.read(cx).state.clone())
+    }
+
+    fn redraw(vcx: &mut VisualTestContext) {
+        vcx.update(|window, _| window.refresh());
+        vcx.run_until_parked();
+    }
+
+    fn draw_frame(vcx: &mut VisualTestContext) {
+        vcx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        vcx.run_until_parked();
+    }
+
+    /// Draw a frame and deliver its next-frame callback, which starts the hold
+    /// clock.
+    fn show_first_frame(vcx: &mut VisualTestContext) {
+        redraw(vcx);
+        draw_frame(vcx);
+    }
+
+    /// Advance the simulated wall clock and deliver one frame callback.
+    fn tick_after(vcx: &mut VisualTestContext, millis: u64) {
+        vcx.executor().advance_clock(Duration::from_millis(millis));
+        draw_frame(vcx);
+    }
+
+    fn signal_ready(vcx: &mut VisualTestContext, harness: &Entity<Harness>) {
+        let state = shell_state(vcx, harness);
+        vcx.update(|_window, cx| {
+            state.update(cx, ShellState::splash_ready);
+        });
+    }
+
+    fn click_curtain(vcx: &mut VisualTestContext) {
+        redraw(vcx);
+        vcx.simulate_click(point(px(10.0), px(10.0)), Modifiers::none());
     }
 
     #[test]
@@ -1849,13 +1972,254 @@ mod tests {
                 .map_err(|error| error.to_string()))?,
             "the live UI is present beneath the curtain"
         );
-        vcx.executor()
-            .advance_clock(splash::DURATION + splash::REMOVE_GRACE + Duration::from_millis(50));
-        vcx.run_until_parked();
+        show_first_frame(vcx);
+        assert_eq!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Hold),
+            "the curtain is held at scale 1"
+        );
+        assert_eq!(splash_progress(vcx, &harness), Some(0.0));
+        signal_ready(vcx, &harness);
+        tick_after(vcx, 300);
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        tick_after(vcx, 1_099);
+        assert!(splash_active(vcx, &harness), "the zoom is still running");
+        tick_after(vcx, 1);
         assert!(
             !splash_active(vcx, &harness),
-            "curtain leaves after the zoom"
+            "curtain leaves only after the zoom"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn hold_ends_on_the_ready_signal() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        tick_after(vcx, 400);
+        assert_eq!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Hold),
+            "without the ready signal the curtain keeps holding"
+        );
+        signal_ready(vcx, &harness);
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        assert_eq!(splash_progress(vcx, &harness), Some(0.0));
+        Ok(())
+    }
+
+    #[test]
+    fn first_data_load_signals_the_splash_ready() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        let state = shell_state(vcx, &harness);
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.apply_initial(
+                    0,
+                    InitialOutcome {
+                        snapshot: Err("offline".into()),
+                        rules: Err("offline".into()),
+                        history: Some(HistoryOutcome::Failed("no history".into())),
+                        activity: ActivityOutcome::Failed("no history".into()),
+                    },
+                    cx,
+                );
+            });
+        });
+        tick_after(vcx, 300);
+        assert!(
+            matches!(
+                splash_phase(vcx, &harness),
+                Some(splash::SplashPhase::Zoom { .. })
+            ),
+            "the completed first load ends the hold after the floor"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn minimum_hold_floor_keeps_the_curtain_at_scale_one() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        signal_ready(vcx, &harness);
+        tick_after(vcx, 299);
+        assert_eq!(splash_phase(vcx, &harness), Some(splash::SplashPhase::Hold));
+        let progress = splash_progress(vcx, &harness).unwrap_or(f32::NAN);
+        assert_eq!(progress, 0.0);
+        let end = splash::required_scale(1100.0, 900.0);
+        assert_eq!(
+            splash::zoom_scale(progress, end),
+            1.0,
+            "the curtain stays at exactly scale 1 while holding"
+        );
+        tick_after(vcx, 1);
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn maximum_hold_cap_ends_the_hold_without_ready() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        tick_after(vcx, 2_499);
+        assert_eq!(splash_phase(vcx, &harness), Some(splash::SplashPhase::Hold));
+        tick_after(vcx, 1);
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        tick_after(vcx, 1_100);
+        assert!(
+            !splash_active(vcx, &harness),
+            "the capped hold still finishes its zoom"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn zoom_starts_only_after_the_hold_ends() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        signal_ready(vcx, &harness);
+        tick_after(vcx, 299);
+        assert_eq!(splash_phase(vcx, &harness), Some(splash::SplashPhase::Hold));
+        assert_eq!(splash_progress(vcx, &harness), Some(0.0));
+
+        tick_after(vcx, 1);
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        assert_eq!(
+            splash_progress(vcx, &harness),
+            Some(0.0),
+            "the zoom starts at scale 1"
+        );
+
+        tick_after(vcx, 550);
+        let mid = splash_progress(vcx, &harness).unwrap_or(f32::NAN);
+        assert!(mid > 0.0 && mid < 1.0, "mid-zoom progress {mid}");
+        let end = splash::required_scale(1100.0, 900.0);
+        let scale = splash::zoom_scale(mid, end);
+        assert!(scale > 1.0 && scale < end, "mid-zoom scale {scale}");
+        assert!(splash_active(vcx, &harness));
+        Ok(())
+    }
+
+    #[test]
+    fn overlay_is_removed_only_when_the_zoom_completes() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        signal_ready(vcx, &harness);
+        tick_after(vcx, 300);
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        tick_after(vcx, 1_099);
+        assert!(splash_active(vcx, &harness), "not removed early");
+        let progress = splash_progress(vcx, &harness).unwrap_or(1.0);
+        assert!(progress < 1.0, "progress {progress} before completion");
+        tick_after(vcx, 1);
+        assert!(!splash_active(vcx, &harness), "removed at completion");
+        Ok(())
+    }
+
+    #[test]
+    fn hold_ends_on_a_key_and_starts_the_zoom() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        tick_after(vcx, 100);
+        assert_eq!(splash_phase(vcx, &harness), Some(splash::SplashPhase::Hold));
+        vcx.simulate_keystrokes("a");
+        assert!(splash_active(vcx, &harness), "a key keeps the curtain");
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        assert_eq!(splash_progress(vcx, &harness), Some(0.0));
+        tick_after(vcx, 1_100);
+        assert!(!splash_active(vcx, &harness));
+        Ok(())
+    }
+
+    #[test]
+    fn hold_ends_on_a_click_and_starts_the_zoom() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        tick_after(vcx, 100);
+        assert_eq!(splash_phase(vcx, &harness), Some(splash::SplashPhase::Hold));
+        click_curtain(vcx);
+        assert!(splash_active(vcx, &harness), "a click keeps the curtain");
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        assert_eq!(splash_progress(vcx, &harness), Some(0.0));
+        tick_after(vcx, 1_100);
+        assert!(!splash_active(vcx, &harness));
+        Ok(())
+    }
+
+    #[test]
+    fn a_click_during_the_zoom_dismisses_immediately() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        signal_ready(vcx, &harness);
+        tick_after(vcx, 300);
+        tick_after(vcx, 200);
+        assert!(matches!(
+            splash_phase(vcx, &harness),
+            Some(splash::SplashPhase::Zoom { .. })
+        ));
+        assert!(splash_active(vcx, &harness));
+        click_curtain(vcx);
+        assert!(
+            !splash_active(vcx, &harness),
+            "a click during the zoom jumps to the end"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dismissing_twice_is_idempotent() -> R {
+        let mut cx = TestAppContext::single();
+        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
+        show_first_frame(vcx);
+        signal_ready(vcx, &harness);
+        tick_after(vcx, 300);
+        let state = shell_state(vcx, &harness);
+        vcx.update(|_window, cx| {
+            state.update(cx, |state, cx| {
+                state.dismiss_splash(cx);
+                state.dismiss_splash(cx);
+            });
+        });
+        assert!(!splash_active(vcx, &harness));
+        assert_eq!(splash_phase(vcx, &harness), None);
+        redraw(vcx);
+        vcx.simulate_click(point(px(10.0), px(10.0)), Modifiers::none());
+        vcx.simulate_click(point(px(10.0), px(10.0)), Modifiers::none());
+        assert!(!splash_active(vcx, &harness));
         Ok(())
     }
 
@@ -1864,16 +2228,9 @@ mod tests {
         let mut cx = TestAppContext::single();
         let (harness, vcx) = open_empty_shell_with_splash(&mut cx, false)?;
         assert!(!splash_active(vcx, &harness));
-        Ok(())
-    }
-
-    #[test]
-    fn any_key_skips_the_splash() -> R {
-        let mut cx = TestAppContext::single();
-        let (harness, vcx) = open_empty_shell_with_splash(&mut cx, true)?;
-        assert!(splash_active(vcx, &harness));
-        vcx.simulate_keystrokes("a");
-        assert!(!splash_active(vcx, &harness), "a key dismisses the curtain");
+        redraw(vcx);
+        draw_frame(vcx);
+        assert_eq!(splash_phase(vcx, &harness), None);
         Ok(())
     }
 

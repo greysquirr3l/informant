@@ -1,6 +1,7 @@
 //! The launch splash: a black curtain with the word INFORMANT cut out of it
-//! zooms through the O's left stroke until the live monitor UI fills the
-//! window.
+//! is held at scale 1 while startup settles (or until the user clicks or
+//! presses a key), then zooms through the O's left stroke until the live
+//! monitor UI fills the window.
 //!
 //! The curtain is one alpha layer: the baked outline path in
 //! `assets/splash-curtain.svg` combines a full-bleed rectangle with the glyphs
@@ -13,11 +14,12 @@
 //! Sparklemotion classifies CSS transforms as raster work and drops them when
 //! the `raster-effects` feature is off, so a CSS-scaled document overlay
 //! cannot zoom natively; the shell paints this overlay above the document
-//! instead. The decision is pure so each skip condition (reduced motion, the
-//! config key, a deep link) is unit-tested without a window.
+//! instead. The skip decision and the hold-then-zoom clocks are pure so the
+//! skip conditions and every phase transition are unit-tested without a
+//! window.
 
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{
     Bounds, FillOptions, FillRule, IntoElement, PathBuilder, PathStyle, Pixels, Point, Styled,
@@ -30,11 +32,13 @@ const CURTAIN_SVG: &str = include_str!("../../../../assets/splash-curtain.svg");
 /// How long the zoom takes.
 pub(super) const DURATION: Duration = Duration::from_millis(1100);
 
-/// Extra wait after `DURATION` before the shell removes the overlay. The
-/// animation clock starts at the first painted frame, which is later than the
-/// shell's splash start, so removing the overlay at exactly `DURATION` could
-/// cut the tail of the zoom.
-pub(super) const REMOVE_GRACE: Duration = Duration::from_millis(250);
+/// Minimum time the cutout word stays readable after the curtain is on screen,
+/// even when startup has already settled.
+pub(super) const HOLD_MIN: Duration = Duration::from_millis(300);
+
+/// Longest the curtain holds before zooming even if startup never settles, so
+/// a slow or hung load can never trap the user behind the curtain.
+pub(super) const HOLD_MAX: Duration = Duration::from_millis(2500);
 
 /// Width of the asset's design space; maps onto the window width.
 const DESIGN_WIDTH: f32 = 1000.0;
@@ -46,6 +50,124 @@ const ORIGIN_Y: f32 = -0.13;
 const STROKE_HALF: f32 = 13.195;
 /// Margin past the stroke edge so anti-aliasing cannot leave a black corner.
 const SCALE_MARGIN: f32 = 1.06;
+
+/// Where the splash reveal is in its hold-then-zoom life cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SplashPhase {
+    /// The curtain is held at scale 1 (not zooming yet).
+    Hold,
+    /// The zoom is running, anchored at `started_at`.
+    Zoom {
+        /// When the hold ended and the zoom clock started.
+        started_at: Instant,
+    },
+    /// The zoom reached its end; the overlay must be removed.
+    Done,
+}
+
+/// Pure clock and phase state for one splash reveal.
+///
+/// The hold clock starts at [`Self::mark_on_screen`] (the first frame callback
+/// after the first render), not at shell construction. The zoom clock starts
+/// when the hold ends. Both use caller-supplied instants so the shell can read
+/// GPUI's wall clock and tests can advance it deterministically.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct SplashState {
+    on_screen: Option<Instant>,
+    ready: bool,
+    phase: SplashPhase,
+}
+
+impl Default for SplashState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SplashState {
+    /// A reveal whose hold clock has not started yet.
+    #[must_use]
+    pub(super) const fn new() -> Self {
+        Self {
+            on_screen: None,
+            ready: false,
+            phase: SplashPhase::Hold,
+        }
+    }
+
+    /// The current phase.
+    #[must_use]
+    pub(super) const fn phase(&self) -> SplashPhase {
+        self.phase
+    }
+
+    /// Start the hold clock on the first frame the window is actually on
+    /// screen; later calls are ignored.
+    pub(super) const fn mark_on_screen(&mut self, now: Instant) {
+        if matches!(self.phase, SplashPhase::Hold) && self.on_screen.is_none() {
+            self.on_screen = Some(now);
+        }
+    }
+
+    /// The shell's first data load has settled (history page loaded or an
+    /// error state reached).
+    pub(super) const fn mark_ready(&mut self) {
+        self.ready = true;
+    }
+
+    /// Advance the phase at `now`: end the hold once startup has settled and
+    /// the minimum floor has elapsed, or when the maximum hold expires; finish
+    /// the zoom at `DURATION`.
+    pub(super) fn tick(&mut self, now: Instant) {
+        match self.phase {
+            SplashPhase::Hold => {
+                let Some(start) = self.on_screen else {
+                    return;
+                };
+                let held = now.saturating_duration_since(start);
+                if (self.ready && held >= HOLD_MIN) || held >= HOLD_MAX {
+                    self.phase = SplashPhase::Zoom { started_at: now };
+                }
+            }
+            SplashPhase::Zoom { started_at } => {
+                if now.saturating_duration_since(started_at) >= DURATION {
+                    self.phase = SplashPhase::Done;
+                }
+            }
+            SplashPhase::Done => {}
+        }
+    }
+
+    /// The user clicked or pressed a key: end the hold and start the zoom
+    /// immediately, or jump straight to the end while zooming. Repeating it
+    /// once the zoom is done changes nothing.
+    pub(super) const fn activate(&mut self, now: Instant) {
+        match self.phase {
+            SplashPhase::Hold => {
+                if self.on_screen.is_none() {
+                    self.on_screen = Some(now);
+                }
+                self.phase = SplashPhase::Zoom { started_at: now };
+            }
+            SplashPhase::Zoom { .. } => self.phase = SplashPhase::Done,
+            SplashPhase::Done => {}
+        }
+    }
+
+    /// Zoom progress (0..=1) at `now`: exactly 0 while holding, eased during
+    /// the zoom, and 1 once complete.
+    #[must_use]
+    pub(super) fn progress(&self, now: Instant) -> f32 {
+        match self.phase {
+            SplashPhase::Hold => 0.0,
+            SplashPhase::Zoom { started_at } => {
+                let elapsed = now.saturating_duration_since(started_at);
+                ease_in(elapsed.as_secs_f32() / DURATION.as_secs_f32())
+            }
+            SplashPhase::Done => 1.0,
+        }
+    }
+}
 
 /// Why the splash might be skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,7 +243,14 @@ fn ease_in_slope(s: f32) -> f32 {
     (6.0 * u * s).mul_add(0.58, 3.0 * u * u * 0.42)
 }
 
-/// The animated overlay element painted above the monitor document.
+/// Curtain scale at `progress` (0..=1) for a window whose zoom ends at
+/// `end_scale`. At progress 0 this is exactly scale 1.
+#[must_use]
+pub(super) fn zoom_scale(progress: f32, end_scale: f32) -> f32 {
+    (end_scale - 1.0).mul_add(progress.clamp(0.0, 1.0), 1.0)
+}
+
+/// The overlay element painted above the monitor document.
 pub(super) fn overlay(progress: f32) -> impl IntoElement {
     canvas(
         |_bounds, _window, _cx| {},
@@ -161,7 +290,7 @@ fn paint(window: &mut Window, bounds: Bounds<Pixels>, progress: f32) {
     let origin_x = (ORIGIN_X - DESIGN_WIDTH / 2.0).mul_add(base, center_x);
     let origin_y = ORIGIN_Y.mul_add(base, center_y);
     let end = required_scale(width, height);
-    let zoom = (end - 1.0).mul_add(progress.clamp(0.0, 1.0), 1.0);
+    let zoom = zoom_scale(progress, end);
     let map = |x: f32, y: f32| -> Point<Pixels> {
         let bx = (x - DESIGN_WIDTH / 2.0).mul_add(base, center_x);
         let by = y.mul_add(base, center_y);
@@ -344,5 +473,161 @@ mod tests {
             previous = value;
         }
         assert!(ease_in(0.1) < 0.1, "ease-in should start slow");
+    }
+
+    #[test]
+    fn splash_hold_ends_on_the_ready_signal_after_the_minimum_floor() {
+        let t0 = Instant::now();
+        let mut state = SplashState::new();
+        state.mark_on_screen(t0);
+        state.tick(t0 + Duration::from_millis(299));
+        assert_eq!(state.phase(), SplashPhase::Hold);
+
+        let ready_at = t0 + Duration::from_millis(400);
+        state.mark_ready();
+        state.tick(ready_at);
+        assert_eq!(
+            state.phase(),
+            SplashPhase::Zoom {
+                started_at: ready_at
+            },
+            "the hold ends when startup settles"
+        );
+        assert_eq!(state.progress(ready_at), 0.0);
+        state.tick(ready_at + DURATION);
+        assert_eq!(state.phase(), SplashPhase::Done);
+    }
+
+    #[test]
+    fn splash_minimum_hold_floor_keeps_the_curtain_at_scale_one() {
+        let t0 = Instant::now();
+        let mut state = SplashState::new();
+        state.mark_on_screen(t0);
+        state.mark_ready();
+        state.tick(t0 + Duration::from_millis(299));
+        assert_eq!(state.phase(), SplashPhase::Hold);
+
+        let at_cap = t0 + Duration::from_millis(299);
+        let progress = state.progress(at_cap);
+        assert_eq!(progress, 0.0);
+        for (width, height) in [(1420.0_f32, 805.0_f32), (1100.0, 900.0), (702.0, 805.0)] {
+            assert_eq!(
+                zoom_scale(progress, required_scale(width, height)),
+                1.0,
+                "the curtain stays at exactly scale 1 while holding"
+            );
+        }
+
+        state.tick(t0 + HOLD_MIN);
+        assert_eq!(
+            state.phase(),
+            SplashPhase::Zoom {
+                started_at: t0 + HOLD_MIN
+            }
+        );
+    }
+
+    #[test]
+    fn splash_maximum_hold_cap_ends_the_hold_without_a_ready_signal() {
+        let t0 = Instant::now();
+        let mut state = SplashState::new();
+        state.mark_on_screen(t0);
+        state.tick(t0 + HOLD_MAX.saturating_sub(Duration::from_millis(1)));
+        assert_eq!(state.phase(), SplashPhase::Hold);
+        state.tick(t0 + HOLD_MAX);
+        assert_eq!(
+            state.phase(),
+            SplashPhase::Zoom {
+                started_at: t0 + HOLD_MAX
+            },
+            "the cap zooms instead of trapping the user"
+        );
+        state.tick(t0 + HOLD_MAX + DURATION);
+        assert_eq!(state.phase(), SplashPhase::Done);
+    }
+
+    #[test]
+    fn splash_hold_waits_for_the_window_to_be_on_screen() {
+        let t0 = Instant::now();
+        let mut state = SplashState::new();
+        state.mark_ready();
+        state.tick(t0 + HOLD_MAX);
+        assert_eq!(state.phase(), SplashPhase::Hold);
+        state.mark_on_screen(t0);
+        state.tick(t0 + HOLD_MIN.saturating_sub(Duration::from_millis(1)));
+        assert_eq!(state.phase(), SplashPhase::Hold);
+        state.tick(t0 + HOLD_MIN);
+        assert_eq!(
+            state.phase(),
+            SplashPhase::Zoom {
+                started_at: t0 + HOLD_MIN
+            },
+            "the hold clock starts when the window is on screen"
+        );
+    }
+
+    #[test]
+    fn splash_zoom_starts_only_after_the_hold_and_completes_at_duration() {
+        let t0 = Instant::now();
+        let mut state = SplashState::new();
+        state.mark_on_screen(t0);
+        state.mark_ready();
+        let zoom_at = t0 + HOLD_MIN;
+        let before_zoom = t0 + HOLD_MIN.saturating_sub(Duration::from_millis(1));
+        state.tick(before_zoom);
+        assert_eq!(state.phase(), SplashPhase::Hold);
+        assert_eq!(state.progress(before_zoom), 0.0);
+
+        state.tick(zoom_at);
+        assert_eq!(
+            state.phase(),
+            SplashPhase::Zoom {
+                started_at: zoom_at
+            }
+        );
+        assert_eq!(state.progress(zoom_at), 0.0, "the zoom starts at scale 1");
+        let before_end = zoom_at + DURATION.saturating_sub(Duration::from_millis(1));
+        state.tick(before_end);
+        assert_eq!(
+            state.phase(),
+            SplashPhase::Zoom {
+                started_at: zoom_at
+            },
+            "the zoom has not completed early"
+        );
+        let mid = state.progress(zoom_at + DURATION / 2);
+        assert!(mid > 0.0 && mid < 1.0, "mid-zoom progress {mid}");
+        assert!(state.progress(before_end) < 1.0);
+        state.tick(zoom_at + DURATION);
+        assert_eq!(state.phase(), SplashPhase::Done);
+        assert_eq!(state.progress(zoom_at + DURATION), 1.0);
+    }
+
+    #[test]
+    fn splash_user_input_ends_the_hold_and_jumps_to_the_end_during_the_zoom() {
+        let t0 = Instant::now();
+        let mut state = SplashState::new();
+        state.mark_on_screen(t0);
+        let click_at = t0 + Duration::from_millis(50);
+        state.tick(click_at);
+        assert_eq!(state.phase(), SplashPhase::Hold);
+
+        state.activate(click_at);
+        assert_eq!(
+            state.phase(),
+            SplashPhase::Zoom {
+                started_at: click_at
+            },
+            "a click or key starts the zoom rather than removing the curtain"
+        );
+        assert_eq!(state.progress(click_at), 0.0);
+
+        let second_click = click_at + Duration::from_millis(100);
+        state.activate(second_click);
+        assert_eq!(state.phase(), SplashPhase::Done);
+
+        let done = state.phase();
+        state.activate(second_click + Duration::from_millis(1));
+        assert_eq!(state.phase(), done, "dismissing twice is idempotent");
     }
 }
