@@ -1,6 +1,7 @@
 //! gRPC server adapter: the `UI` service the daemon dials.
 
 mod alert;
+mod authority;
 mod convert;
 mod error;
 mod link_stream;

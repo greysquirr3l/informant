@@ -7,10 +7,12 @@ use thiserror::Error;
 use tokio::net::UnixListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use tokio_stream::StreamExt;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::codec::CompressionEncoding;
 use tonic::transport::Server;
 
+use super::authority::AuthorityRepair;
 use super::pb::ui_server::{Ui, UiServer};
 use crate::adapters::secondary::daemon_link::DaemonLinkAdapter;
 
@@ -89,10 +91,13 @@ where
     let svc = UiServer::new(service)
         .accept_compressed(CompressionEncoding::Gzip)
         .max_decoding_message_size(MAX_REQUEST_BYTES);
+    // Every accepted stream gets its `:authority` repaired: see `authority`.
+    let incoming =
+        UnixListenerStream::new(listener).map(|accepted| accepted.map(AuthorityRepair::new));
     let task = tokio::spawn(async move {
         Server::builder()
             .add_service(svc)
-            .serve_with_incoming_shutdown(UnixListenerStream::new(listener), async {
+            .serve_with_incoming_shutdown(incoming, async {
                 // Sender dropped counts as a shutdown request too.
                 let _ = shutdown_rx.await;
             })

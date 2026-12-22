@@ -605,3 +605,64 @@ async fn grpc_post_alert_accepts_gzip_and_refuses_bombs_and_garbage() -> R {
     assert_eq!(stored, 2);
     h.finish().await
 }
+
+// 7: the daemon's own request bytes
+
+/// Replays the first request opensnitchd 1.7.2 (grpc-go 1.32) sends, byte for
+/// byte. Its `:authority` is `///tmp/osui.sock`; unrepaired, h2 answers with
+/// `RST_STREAM(PROTOCOL_ERROR)` instead of HEADERS.
+#[tokio::test]
+async fn grpc_answers_the_daemons_own_ping_bytes() -> R {
+    use prost::Message;
+    use tokio::io::AsyncWriteExt;
+
+    use super::authority::tests::{DAEMON_PING_BLOCK, frame, hex};
+
+    let h = Harness::default()?;
+    let mut sock = UnixStream::connect(&h.path).await?;
+    let body = pb::PingRequest {
+        id: 77,
+        stats: Some(pb::Statistics::default()),
+    }
+    .encode_to_vec();
+    let mut message = vec![0];
+    message.extend_from_slice(&u32::try_from(body.len())?.to_be_bytes());
+    message.extend_from_slice(&body);
+    let mut wire = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    wire.extend(frame(0x4, 0x0, 0, &[])?);
+    wire.extend(frame(0x1, 0x4, 1, &hex(DAEMON_PING_BLOCK)?)?);
+    wire.extend(frame(0x0, 0x1, 1, &message)?);
+    sock.write_all(&wire).await?;
+    let reply =
+        tokio::time::timeout(Duration::from_secs(3), first_reply_on_stream_1(&mut sock)).await??;
+    assert_eq!(reply, 0x1, "expected HEADERS, got frame type {reply}");
+    eventually(|| h.recorder.first_ping().is_some()).await?;
+    h.finish().await
+}
+
+/// The type of the first `HEADERS` or `RST_STREAM` frame the server sends on
+/// stream 1, acknowledging its SETTINGS on the way.
+async fn first_reply_on_stream_1(sock: &mut UnixStream) -> Result<u8, Box<dyn Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::authority::tests::frame;
+
+    loop {
+        let mut header = [0_u8; 9];
+        sock.read_exact(&mut header).await?;
+        let [l0, l1, l2, frame_type, flags, s0, s1, s2, s3] = header;
+        let len = usize::from(l0) << 16 | usize::from(l1) << 8 | usize::from(l2);
+        let mut payload = vec![0; len];
+        sock.read_exact(&mut payload).await?;
+        let stream = u32::from_be_bytes([s0, s1, s2, s3]) & 0x7fff_ffff;
+        match (frame_type, stream) {
+            (0x4, 0) if flags & 0x1 == 0 => {
+                let ack = frame(0x4, 0x1, 0, &[])?;
+                sock.write_all(&ack).await?;
+            }
+            (0x7, _) => return Err("server sent GOAWAY".into()),
+            (0x1 | 0x3, 1) => return Ok(frame_type),
+            _ => {}
+        }
+    }
+}
