@@ -41,11 +41,25 @@ pub(super) fn section(vm: &MapVm) -> String {
         let _ = write!(out, r#"<p class="map-hint">{}</p>"#, escape(hint));
     }
     canvas(&mut out, vm);
+    legend(&mut out);
+    if let Some(note) = vm.unmapped_note() {
+        let _ = write!(
+            out,
+            r#"<p class="map-foot map-unmapped">{}</p>"#,
+            escape(&note)
+        );
+    }
     out.push_str(
         r#"<p class="map-foot">Offline basemap: Natural Earth 1:110m Admin 0 Countries (public domain). The map makes no network requests.</p>"#,
     );
     out.push_str("</section>");
     out
+}
+
+fn legend(out: &mut String) {
+    out.push_str(
+        r#"<ul class="map-legend" aria-label="Map legend"><li class="map-legend-item allow"><span class="map-legend-swatch allow" aria-hidden="true"></span>Allowed</li><li class="map-legend-item deny"><span class="map-legend-swatch deny" aria-hidden="true"></span>Denied</li></ul>"#,
+    );
 }
 
 fn head(out: &mut String, vm: &MapVm) {
@@ -244,6 +258,7 @@ mod tests {
             ],
             total_located: 1203,
             denied_located: 2,
+            unmapped: 0,
             arcs_hint: None,
         }
     }
@@ -408,6 +423,56 @@ mod tests {
         );
         assert!(html.contains("1,203 located · 2 denied"), "{html}");
         assert!(html.contains("no network requests"), "{html}");
+        assert!(!html.contains("map-unmapped"), "{html}");
+    }
+
+    #[test]
+    fn map_section_has_a_text_legend_for_allowed_and_denied() {
+        let html = section(&sample_vm());
+        assert!(
+            html.contains(r#"<ul class="map-legend" aria-label="Map legend">"#),
+            "{html}"
+        );
+        assert!(
+            html.contains(
+                r#"<li class="map-legend-item allow"><span class="map-legend-swatch allow" aria-hidden="true"></span>Allowed</li>"#
+            ),
+            "allowed category is named in text: {html}"
+        );
+        assert!(
+            html.contains(
+                r#"<li class="map-legend-item deny"><span class="map-legend-swatch deny" aria-hidden="true"></span>Denied</li>"#
+            ),
+            "denied category is named in text: {html}"
+        );
+        assert!(!html.contains("<button"), "legend is static: {html}");
+        assert!(
+            CSS.contains(".map-legend-swatch.allow { background: var(--accent); }"),
+            "legend swatch uses the allowed arc token"
+        );
+        assert!(
+            CSS.contains(".map-legend-swatch.deny { background: var(--deny); }"),
+            "legend swatch uses the denied arc token"
+        );
+    }
+
+    #[test]
+    fn section_reports_connections_that_could_not_be_placed() {
+        let mut vm = sample_vm();
+        vm.unmapped = 2;
+        let html = section(&vm);
+        assert!(
+            html.contains(
+                r#"<p class="map-foot map-unmapped">2 connections could not be placed: unknown or unmapped country (no basemap shape for the GeoIP code).</p>"#
+            ),
+            "{html}"
+        );
+        assert!(html.contains("no network requests"), "{html}");
+        let placed = section(&sample_vm());
+        assert!(
+            !placed.contains("map-unmapped"),
+            "no unplaced note when every connection is placed: {placed}"
+        );
     }
 
     #[test]
@@ -455,6 +520,18 @@ mod tests {
         assert!(
             !html.contains("map-labels"),
             "no labels without places: {html}"
+        );
+
+        let empty_with_home = MapVm {
+            status: MapStatus::Empty,
+            home: Some(MapHomeVm { x: 540.0, y: 120.0 }),
+            arcs_hint: None,
+            ..MapVm::empty()
+        };
+        let html = section(&empty_with_home);
+        assert!(
+            !html.contains(r#"<p class="map-hint">"#),
+            "no home hint when a home pin exists: {html}"
         );
     }
 

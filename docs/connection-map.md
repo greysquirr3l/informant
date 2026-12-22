@@ -57,7 +57,8 @@ connections.
   the missing piece and where to fix it: rebuild with the `geoip` feature or
   set the database path in **Settings → GeoIP → Database path**.
 - **No located events** shows the basemap, an empty-state message ("No located
-  connections yet…") and, when a home pin is absent, the hint below.
+  connections yet…") and, when a home pin is absent, the home-location hint
+  below.
 - **Home pin** comes from the manual settings keys `map.home_lat` and
   `map.home_lon` (see [Settings keys](#settings-keys)); it is never derived
   from an IP lookup. With a home pin, a quadratic arc connects home to each
@@ -68,6 +69,12 @@ connections.
 - **Without a home pin** markers are still placed (radius 3.0–7.0 units) and a
   hint tells the user to set the home location in **Settings → Map**; no arcs
   are drawn.
+- **Unplaced connections** — a GeoIP country code with no basemap shape (such as
+  the pseudo-codes `A1`, `A2`, `O1`, `AP`, `EU` or `ZZ`) is never invented as
+  a marker. Those connections are excluded from the located tally, and when
+  any exist the map footer states how many could not be placed and why: "N
+  connections could not be placed: unknown or unmapped country (no basemap
+  shape for the GeoIP code)."
 
 ### Projection and arc geometry
 
@@ -88,8 +95,11 @@ connections.
   canvas and positioned by percentage; labels near the right edge flip to the
   left of their marker. HTML text is escaped.
 - **No interactive controls were added:** there is no zoom, pan, hover
-  tooltip, click/selection, or legend toggle. The map is display-only and
-  every element is pointer-transparent except the normal tab/page scroll.
+  tooltip, click/selection, or legend toggle. A static legend below the map
+  names **Allowed** and **Denied** in text, with swatches using the same
+  `--accent` and `--deny` tokens as the arcs, so the distinction is not
+  colour-only. The map is display-only and every element is
+  pointer-transparent except the normal tab/page scroll.
 
 ## Settings keys
 
@@ -126,10 +136,11 @@ home_lon = 13.5
   window is open; edits made in the Settings window apply at the next monitor
   open (same startup-read behavior as `geoip.database`).
 
-The drift-guard key list after this task is: `mode`, `resume_filtering_at`,
-`geoip.database`, `map.home_lat`, `map.home_lon`, `splash`, `theme`,
-`reduce_motion`, `prompt_timeout_secs`, `history_max_rows`,
-`history_max_age_days`, `blocklist.refresh`.
+The drift guard enforces 15 config keys (`Control::ALL` has 15 entries):
+`mode`, `resume_filtering_at`, `geoip.database`, `map.home_lat`,
+`map.home_lon`, `splash`, `theme`, `reduce_motion`, `prompt_timeout_secs`,
+`history_max_rows`, `history_max_age_days`, `blocklist.refresh`,
+`sound_alerts`, `sound_events`, `sound_tone`.
 
 ## Cost control and measurements
 
@@ -191,13 +202,16 @@ Caveats:
 - `src/application/connection_map.rs`: known-point projection tests (including
   London), arc geometry and endpoints, width/radius monotonic scaling, basemap
   size budget (≤ 400 KB), parse validity and centroids, malformed-line errors,
-  traffic aggregation with denied counts, and view-model states (ready, with
-  and without home, denied red arcs, empty, GeoIP unavailable, loading).
+  traffic aggregation with denied counts, view-model states (ready, with and
+  without home, denied red arcs, empty, GeoIP unavailable, loading), the
+  empty-state home hint appearing without a home pin and not with one, and
+  unmapped GeoIP pseudo-codes counted with a footer note.
 - `src/adapters/primary/gui/monitor/map.rs`: map section markup (177 land
   paths, arcs by width and deny class, markers, home pin, escaped labels, left
   edge flip, tally, footer), unavailable/empty states, markers without home
-  drawing no arcs, and a headless paint test that opens the Map document in a
-  1100×900 window and asserts the painted labels and tally.
+  drawing no arcs, the static Allowed/Denied legend markup, the unplaced
+  connections footer note, and a headless paint test that opens the Map
+  document in a 1100×900 window and asserts the painted labels and tally.
 - `src/adapters/primary/gui/monitor/html.rs`: `Tab::Map` round trip, Map nav
   button, map section on the Map tab and map stylesheet inlined only there.
 - `src/adapters/primary/gui/monitor/shell.rs`: home coordinate pairing and
@@ -214,6 +228,9 @@ Caveats:
 - Country coordinates are country centroids of the largest ring, not
   city-level locations; an island nation's largest ring may sit away from its
   capital, and no city GeoIP database is used.
+- Connections whose GeoIP country code has no basemap shape are not placed on
+  the map; they are excluded from the located tally and reported in the map
+  footer instead.
 - While the Map tab is open, new live events do not redraw the map until the
   tab is reopened or a daemon-state/redraw render occurs; events already in the
   monitor window are always included when the map renders.

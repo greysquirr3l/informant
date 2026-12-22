@@ -485,6 +485,9 @@ pub struct MapVm {
     pub total_located: u64,
     /// Denied or rejected located connections shown.
     pub denied_located: u64,
+    /// Connections whose `GeoIP` country code has no basemap shape (unknown or
+    /// unmapped country); excluded from `total_located`.
+    pub unmapped: u64,
     /// Hint explaining how to draw arcs when no home location is set.
     pub arcs_hint: Option<String>,
 }
@@ -500,6 +503,7 @@ impl MapVm {
             arcs: Vec::new(),
             total_located: 0,
             denied_located: 0,
+            unmapped: 0,
             arcs_hint: None,
         }
     }
@@ -516,6 +520,23 @@ impl MapVm {
             ),
             MapStatus::Ready => None,
         }
+    }
+
+    /// Footer note explaining connections whose country could not be placed on
+    /// the map, when there are any.
+    #[must_use]
+    pub fn unmapped_note(&self) -> Option<String> {
+        (self.unmapped > 0).then(|| {
+            let noun = if self.unmapped == 1 {
+                "connection"
+            } else {
+                "connections"
+            };
+            format!(
+                "{} {noun} could not be placed: unknown or unmapped country (no basemap shape for the GeoIP code).",
+                count_label(self.unmapped)
+            )
+        })
     }
 }
 
@@ -583,8 +604,10 @@ pub fn build_map(
     let mut arcs = Vec::new();
     let mut total_located = 0_u64;
     let mut denied_located = 0_u64;
+    let mut unmapped = 0_u64;
     for item in traffic {
         let Some(shape) = basemap.find(item.code) else {
+            unmapped = unmapped.saturating_add(item.total);
             continue;
         };
         let projected = project(shape.centroid.lat, shape.centroid.lon);
@@ -619,8 +642,7 @@ pub fn build_map(
     } else {
         MapStatus::Ready
     };
-    let arcs_hint =
-        (home_marker.is_none() && !destinations.is_empty()).then(|| HOME_HINT.to_owned());
+    let arcs_hint = home_marker.is_none().then(|| HOME_HINT.to_owned());
     MapVm {
         status,
         home: home_marker,
@@ -628,6 +650,7 @@ pub fn build_map(
         arcs,
         total_located,
         denied_located,
+        unmapped,
         arcs_hint,
     }
 }
@@ -810,6 +833,7 @@ mod tests {
         assert_eq!(vm.arcs.len(), 2);
         assert!(vm.home.is_some());
         assert!(vm.arcs_hint.is_none());
+        assert!(vm.unmapped_note().is_none());
         let germany = vm
             .destinations
             .iter()
@@ -880,8 +904,63 @@ mod tests {
         let empty = build_map(&[], basemap, &CountryAvailability::Available, None, false);
         assert_eq!(empty.status, MapStatus::Empty);
         assert!(empty.banner().is_some());
+        assert_eq!(
+            empty.arcs_hint.as_deref(),
+            Some(HOME_HINT),
+            "empty state still hints how to set a home location"
+        );
+        let home = GeoPoint::new(52.5, 13.5);
+        let empty_with_home = build_map(&[], basemap, &CountryAvailability::Available, home, false);
+        assert_eq!(empty_with_home.status, MapStatus::Empty);
+        assert!(
+            empty_with_home.arcs_hint.is_none(),
+            "no home hint once a home pin is set"
+        );
         let loading = build_map(&[], basemap, &CountryAvailability::Available, None, true);
         assert_eq!(loading.status, MapStatus::Loading);
+        Ok(())
+    }
+
+    #[test]
+    fn unmapped_country_codes_are_counted_and_noted() -> R {
+        let basemap = bundled_basemap();
+        let events = vec![
+            event(Some(*b"DE"), Verdict::Allow)?,
+            event(Some(*b"ZZ"), Verdict::Allow)?,
+            event(Some(*b"A1"), Verdict::Deny)?,
+        ];
+        let vm = build_map(
+            &events,
+            basemap,
+            &CountryAvailability::Available,
+            None,
+            false,
+        );
+        assert_eq!(vm.status, MapStatus::Ready);
+        assert_eq!(vm.destinations.len(), 1);
+        assert_eq!(vm.total_located, 1, "only placed connections are located");
+        assert_eq!(vm.unmapped, 2, "pseudo-codes with no basemap shape");
+        assert_eq!(
+            vm.unmapped_note().as_deref(),
+            Some(
+                "2 connections could not be placed: unknown or unmapped country (no basemap shape for the GeoIP code)."
+            )
+        );
+        let only_unmapped = build_map(
+            &[event(Some(*b"ZZ"), Verdict::Allow)?],
+            basemap,
+            &CountryAvailability::Available,
+            None,
+            false,
+        );
+        assert_eq!(only_unmapped.status, MapStatus::Empty);
+        assert_eq!(only_unmapped.unmapped, 1);
+        assert!(
+            only_unmapped
+                .unmapped_note()
+                .as_deref()
+                .is_some_and(|note| note.starts_with("1 connection could not be placed"))
+        );
         Ok(())
     }
 }
