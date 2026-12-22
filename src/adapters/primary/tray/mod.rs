@@ -5,10 +5,14 @@
 //! channel to one consumer task, which calls [`TrayCommands::act`] under a
 //! timeout, so a slow command never blocks the D-Bus side.
 //!
-//! When no `StatusNotifierWatcher` or host exists, [`TrayService::spawn_or_skip`]
-//! logs it once at warning level and returns `Ok(None)`, so the agent keeps
-//! running without a tray. [`TrayService::spawn`] returns [`TrayError::NoHost`]
-//! instead for callers that want to handle the missing host themselves.
+//! The tray starts even when no `StatusNotifierWatcher` exists yet: ksni keeps
+//! the item on the bus and registers it as soon as a watcher appears, so an
+//! agent started before the desktop shell still gets its tray.
+//!
+//! [`TrayService::spawn_or_skip`] logs once at warning level and returns
+//! `Ok(None)` when a watcher is present but cannot register the item, so the
+//! agent keeps running without a tray. [`TrayService::spawn`] returns
+//! [`TrayError::NoHost`] instead for callers that want to handle that themselves.
 //!
 //! `adapters/primary/agent/tray.rs` calls [`TrayService::spawn_or_skip`] from
 //! the assembled agent runtime.
@@ -25,7 +29,7 @@ use thiserror::Error;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::application::tray_menu::{
     ActionId, Item, MenuModel, TrayCommands, TrayState, build_menu, icon_for, tooltip,
@@ -43,7 +47,10 @@ static NO_HOST_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Why the tray could not start.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum TrayError {
-    /// No `StatusNotifierWatcher` or host is available on the session bus.
+    /// A `StatusNotifierWatcher` could not register the item.
+    ///
+    /// A watcher that does not exist yet is not an error: the tray waits for
+    /// one and registers when it appears.
     #[error("no StatusNotifier host available")]
     NoHost,
     /// The session bus could not be reached.
@@ -62,7 +69,7 @@ impl From<ksni::Error> for TrayError {
 
 /// Whether a tray start failure means "continue without a tray".
 ///
-/// Only a missing `StatusNotifierWatcher` or host is tolerated; a session-bus
+/// Only a watcher that cannot register the item is tolerated; a session-bus
 /// failure means something else is wrong and is surfaced to the caller.
 #[must_use]
 pub const fn should_skip(err: &TrayError) -> bool {
@@ -147,6 +154,18 @@ impl ksni::Tray for Tray {
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         to_ksni(&build_menu(&self.state, self.now), &self.sink)
+    }
+
+    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+        warn!(
+            ?reason,
+            "no tray host yet; the tray registers when one appears"
+        );
+        true
+    }
+
+    fn watcher_online(&self) {
+        info!("tray host available");
     }
 }
 
@@ -259,10 +278,13 @@ impl std::fmt::Debug for TrayService {
 impl TrayService {
     /// Register the tray on the session bus and start the command consumer.
     ///
+    /// The tray starts before any `StatusNotifierWatcher` exists: ksni keeps
+    /// the item on the bus and registers it when a watcher appears.
+    ///
     /// # Errors
     ///
-    /// [`TrayError::NoHost`] when no tray host is running, [`TrayError::Bus`]
-    /// when the session bus is unreachable.
+    /// [`TrayError::NoHost`] when a watcher is present but cannot register the
+    /// item, [`TrayError::Bus`] when the session bus is unreachable.
     pub async fn spawn<C>(commands: Arc<C>, state: TrayState, now: i64) -> Result<Self, TrayError>
     where
         C: TrayCommands + Send + 'static,
@@ -273,7 +295,10 @@ impl TrayService {
             tx,
             drops: Arc::clone(&drops),
         };
-        let handle = Tray { state, now, sink }.spawn().await?;
+        let handle = Tray { state, now, sink }
+            .assume_sni_available(true)
+            .spawn()
+            .await?;
         let consumer = ConsumerGuard::new(tokio::spawn(async move {
             while let Some(id) = rx.recv().await {
                 // A timed-out command is abandoned; the tray has no way to
@@ -288,11 +313,13 @@ impl TrayService {
         })
     }
 
-    /// Register the tray, or report `Ok(None)` when the session has no
-    /// `StatusNotifierWatcher` host.
+    /// Register the tray, or report `Ok(None)` when a
+    /// `StatusNotifierWatcher` cannot register the item.
     ///
-    /// A missing host is logged once at warning level so the agent can keep
-    /// running without a tray. Any other failure is returned to the caller.
+    /// A watcher that does not exist yet is not a failure: the tray waits and
+    /// registers when one appears. A watcher that refuses registration is
+    /// logged once at warning level so the agent can keep running without a
+    /// tray. Any other failure is returned to the caller.
     ///
     /// # Errors
     ///
@@ -473,6 +500,16 @@ mod tests {
     #[test]
     fn missing_host_maps_to_no_host() {
         assert_eq!(TrayError::from(ksni::Error::WontShow), TrayError::NoHost);
+    }
+
+    #[test]
+    fn watcher_offline_keeps_the_tray_waiting() {
+        let (tray, _rx) = tray(TrayState::default());
+        assert!(ksni::Tray::watcher_offline(&tray, ksni::OfflineReason::No));
+        assert!(ksni::Tray::watcher_offline(
+            &tray,
+            ksni::OfflineReason::Error(ksni::Error::WontShow)
+        ));
     }
 
     #[test]

@@ -49,8 +49,9 @@ where
     }
 }
 
-/// Spawn the tray task. A missing host leaves the agent running without a
-/// tray; any other start error is logged and also leaves the agent running.
+/// Spawn the tray task. The tray starts before any host exists and registers
+/// when one appears; a start error is logged and leaves the agent running
+/// without a tray.
 pub(crate) fn spawn_tray_task<N, W>(
     core: AgentCore<N, W>,
     refresh_rx: mpsc::Receiver<()>,
