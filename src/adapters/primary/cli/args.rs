@@ -51,7 +51,7 @@ pub enum Command {
     Mode(ModeArgs),
     /// Stop filtering for a while.
     Pause(PauseArgs),
-    /// Open the settings window.
+    /// Open the monitor on its Settings tab.
     Settings,
 }
 
@@ -66,6 +66,8 @@ pub enum MonitorTab {
     Profiles,
     /// Blocklist subscriptions.
     Blocklists,
+    /// Agent settings.
+    Settings,
 }
 
 impl MonitorTab {
@@ -78,6 +80,7 @@ impl MonitorTab {
             Self::Rules => "rules",
             Self::Profiles => "profiles",
             Self::Blocklists => "blocklists",
+            Self::Settings => "settings",
         }
     }
 }
@@ -174,8 +177,9 @@ fn parse_monitor_tab(text: &str) -> Result<MonitorTab, String> {
         "rules" => Ok(MonitorTab::Rules),
         "profiles" => Ok(MonitorTab::Profiles),
         "blocklists" => Ok(MonitorTab::Blocklists),
+        "settings" => Ok(MonitorTab::Settings),
         other => Err(format!(
-            "expected connections, rules, profiles or blocklists, got {other:?}"
+            "expected connections, rules, profiles, blocklists or settings, got {other:?}"
         )),
     }
 }
@@ -253,7 +257,14 @@ mod tests {
             parse(&["control-center"])?.command,
             Command::ControlCenter
         ));
-        assert!(parse(&["monitor", "--tab", "settings"]).is_err());
+        assert!(matches!(
+            parse(&["monitor", "--tab", "settings"])?.command,
+            Command::Monitor(MonitorArgs {
+                tab: Some(MonitorTab::Settings),
+                ..
+            })
+        ));
+        assert!(parse(&["monitor", "--tab", "nope"]).is_err());
         assert!(matches!(
             parse(&["prompt", "42"])?.command,
             Command::Prompt(PromptArgs { id: PromptId(42) })

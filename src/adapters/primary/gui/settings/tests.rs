@@ -87,7 +87,7 @@ fn settings_document_paints_every_section_and_control_label() -> R {
         true,
         None,
         1_700_000_000,
-        super::ThemeMode::Dark,
+        crate::adapters::primary::gui::theme::ThemeMode::Dark,
         false,
     );
     let texts = painted_text(&html)?;

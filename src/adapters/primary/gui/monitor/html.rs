@@ -40,6 +40,8 @@ pub(super) enum Tab {
     Profiles,
     /// Blocklist subscriptions (T24).
     Blocklists,
+    /// Agent settings (embedded view).
+    Settings,
 }
 
 impl Tab {
@@ -51,6 +53,7 @@ impl Tab {
             Self::Rules => "rules",
             Self::Profiles => "profiles",
             Self::Blocklists => "blocklists",
+            Self::Settings => "settings",
         }
     }
 
@@ -62,6 +65,7 @@ impl Tab {
             "rules" => Some(Self::Rules),
             "profiles" => Some(Self::Profiles),
             "blocklists" => Some(Self::Blocklists),
+            "settings" => Some(Self::Settings),
             _ => None,
         }
     }
@@ -199,6 +203,11 @@ pub(super) fn body(view: &ShellRender<'_>) -> String {
                 "<section class=\"mon-bl\" id=\"tab-blocklists\">                 <gpui-view name=\"blocklists\"></gpui-view></section>",
             );
         }
+        Tab::Settings => {
+            out.push_str(
+                "<section class=\"mon-settings\" id=\"tab-settings\">                 <gpui-view name=\"settings\"></gpui-view></section>",
+            );
+        }
     }
     out.push_str("</div>");
     out
@@ -212,6 +221,7 @@ fn nav(out: &mut String, current: Tab) {
         (Tab::Rules, "Rules"),
         (Tab::Profiles, "Profiles"),
         (Tab::Blocklists, "Blocklists"),
+        (Tab::Settings, "Settings"),
     ] {
         let pressed = if tab == current {
             " aria-current=\"page\""
@@ -1163,6 +1173,7 @@ mod tests {
             Tab::Rules,
             Tab::Profiles,
             Tab::Blocklists,
+            Tab::Settings,
         ] {
             assert_eq!(Tab::from_attr(tab.attr()), Some(tab));
         }

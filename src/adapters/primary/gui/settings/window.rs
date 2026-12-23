@@ -1,25 +1,25 @@
-//! The settings window entity: GPUI shell around the settings document,
-//! keyboard close handling and background IPC updates.
+//! The settings view: GPUI shell around the settings document and its
+//! background IPC updates. The monitor mounts it in its Settings tab.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    App, AppContext as _, Bounds, Context, Entity, FocusHandle, Hsla, KeyDownEvent, Render,
-    Subscription, Task, WeakEntity, Window, WindowBounds, WindowOptions, div, prelude::*, px, size,
+    App, AppContext as _, Context, Entity, Hsla, Render, Subscription, Task, WeakEntity, Window,
+    div, prelude::*,
 };
 use sparklemotion::adapters::primary::document::{
     DocumentEvent, DomEvent, DomEventKind, HtmlDocument,
 };
 use sparklemotion::domain::ids::NodeId;
 
+use super::SettingsError;
 use super::client::{self, CommandOutcome, SnapshotOutcome, UpdateOutcome};
 use super::view;
-use super::{APP_ID, SettingsError, WINDOW_HEIGHT, WINDOW_WIDTH, window_title};
 use crate::adapters::primary::gui::theme::{
     Theme, ThemeMode, detect_reduced_motion, detect_system,
 };
-use crate::application::ipc::{Request, SettingsUpdateDto};
+use crate::application::ipc::{Request, SettingsUpdateDto, SnapshotDto};
 use crate::application::set_mode::ModeSetting;
 use crate::application::settings::{Settings, SettingsPatch, ThemeSetting};
 use crate::application::settings_view::{SettingsFields, settings_from_dto};
@@ -29,7 +29,7 @@ use crate::domain::blocklist::Refresh;
 /// Most outstanding request tasks retained at once.
 const MAX_TASKS: usize = 8;
 
-/// The state the settings window opens with.
+/// The state the settings view starts with.
 pub(super) struct Initial {
     /// Stored settings.
     pub(super) settings: Settings,
@@ -41,8 +41,8 @@ pub(super) struct Initial {
     pub(super) reduce_motion: bool,
 }
 
-/// The settings window.
-pub(super) struct SettingsWindow {
+/// The settings view.
+pub(in crate::adapters::primary::gui) struct SettingsWindow {
     page: Entity<HtmlDocument>,
     settings: Settings,
     geoip_enabled: bool,
@@ -50,7 +50,6 @@ pub(super) struct SettingsWindow {
     mode: ThemeMode,
     reduce_motion: bool,
     theme: Theme,
-    focus: FocusHandle,
     subscriptions: Vec<Subscription>,
     tasks: Vec<Task<()>>,
     notice: Option<String>,
@@ -269,7 +268,6 @@ impl SettingsWindow {
         socket: PathBuf,
         initial: Initial,
         theme: &Theme,
-        cx: &Context<'_, Self>,
     ) -> Self {
         Self {
             page,
@@ -279,7 +277,6 @@ impl SettingsWindow {
             mode: initial.mode,
             reduce_motion: initial.reduce_motion,
             theme: *theme,
-            focus: cx.focus_handle(),
             subscriptions: Vec::new(),
             tasks: Vec::new(),
             notice: None,
@@ -626,41 +623,42 @@ impl SettingsWindow {
     }
 }
 
-fn close_on_escape(event: &KeyDownEvent, window: &mut Window) {
-    if event.keystroke.key.eq_ignore_ascii_case("escape") {
-        window.remove_window();
-    }
-}
-
 impl Render for SettingsWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let theme = self.theme;
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<'_, Self>) -> impl IntoElement {
         div()
             .id("settings-root")
-            .track_focus(&self.focus)
-            .on_key_down(cx.listener(|_this, event: &KeyDownEvent, window, _cx| {
-                close_on_escape(event, window);
-            }))
             .flex()
             .flex_col()
             .size_full()
-            .bg(Hsla::from(theme.surface))
+            .bg(Hsla::from(self.theme.surface))
             .child(div().flex_1().min_h_0().min_w_0().child(self.page.clone()))
     }
 }
 
-/// Open the window for the fetched settings.
+/// Build the settings view from the agent's snapshot, ready to mount in a
+/// document slot.
+///
+/// The palette and reduced-motion preference resolve from the stored
+/// settings first, falling back to the environment.
 ///
 /// # Errors
 ///
-/// Returns `SettingsError` when the HTML document is refused or the window
-/// cannot be opened.
-pub(super) fn open(
-    initial: Initial,
+/// Returns `SettingsError` when the theme cannot be read or the document
+/// engine refuses the page.
+pub(in crate::adapters::primary::gui) fn embed(
+    snapshot: &SnapshotDto,
     socket: &Path,
-    theme: &Theme,
     cx: &mut App,
-) -> Result<(), SettingsError> {
+) -> Result<Entity<SettingsWindow>, SettingsError> {
+    let settings = settings_from_dto(&snapshot.settings);
+    let (mode, reduce_motion) = appearance(&settings);
+    let theme = Theme::load(mode)?;
+    let initial = Initial {
+        settings,
+        geoip_enabled: snapshot.settings.geoip_enabled,
+        mode,
+        reduce_motion,
+    };
     let html = view::document(
         &initial.settings,
         initial.geoip_enabled,
@@ -672,26 +670,8 @@ pub(super) fn open(
     let page =
         HtmlDocument::new(&html, "", cx).map_err(|error| SettingsError::Page(error.to_string()))?;
     let page = cx.new(|_| page);
-    let root = cx.new(|cx| SettingsWindow::new(page, socket.to_path_buf(), initial, theme, cx));
+    let root = cx.new(|_| SettingsWindow::new(page, socket.to_path_buf(), initial, &theme));
     root.update(cx, SettingsWindow::bind_handlers)
         .map_err(SettingsError::Page)?;
-    let title = window_title();
-    let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
-    let root_for_window = root.clone();
-    cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            app_id: Some(APP_ID.to_owned()),
-            ..Default::default()
-        },
-        move |window, cx| {
-            window.set_window_title(&title);
-            root_for_window.update(cx, |state, cx| {
-                state.focus.focus(window, cx);
-            });
-            root_for_window
-        },
-    )
-    .map(drop)
-    .map_err(|error| SettingsError::Window(error.to_string()))
+    Ok(root)
 }

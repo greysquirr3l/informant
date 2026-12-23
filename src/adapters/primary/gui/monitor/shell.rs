@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use gpui::{
@@ -22,6 +22,7 @@ use sparklemotion::domain::ids::NodeId;
 use super::super::blocklists::BlocklistsView;
 use super::super::profiles::ProfilesView;
 use super::super::rules::{RulesEvent, RulesView};
+use super::super::settings::{self, SettingsWindow, SnapshotOutcome};
 use super::super::splash;
 use super::super::theme::{Theme, ThemeMode};
 use super::chart;
@@ -90,6 +91,7 @@ pub(super) struct ShellState {
     blocklists: Option<Entity<BlocklistsView>>,
     profiles: Option<Entity<ProfilesView>>,
     rules: Option<Entity<RulesView>>,
+    settings: Option<Entity<SettingsWindow>>,
     socket: PathBuf,
     mode: ThemeMode,
     reduce_motion: bool,
@@ -166,6 +168,7 @@ impl ShellState {
             blocklists: None,
             profiles: None,
             rules: None,
+            settings: None,
             socket,
             mode,
             reduce_motion,
@@ -229,6 +232,7 @@ impl ShellState {
             blocklists: None,
             profiles: None,
             rules: None,
+            settings: None,
             socket: PathBuf::from("/nonexistent/informant-t20.sock"),
             mode,
             reduce_motion,
@@ -844,6 +848,9 @@ impl ShellState {
         if tab == Tab::Rules {
             self.ensure_rules(cx);
         }
+        if tab == Tab::Settings {
+            self.ensure_settings(cx);
+        }
         self.render_page(cx);
     }
 
@@ -915,6 +922,60 @@ impl ShellState {
         );
         self.subscriptions.push(subscription);
         self.rules = Some(view);
+    }
+
+    /// Fetches the agent snapshot off the foreground thread, then builds and
+    /// mounts the settings view. A second visit refetches nothing: the view
+    /// keeps its own state and updates through the agent.
+    fn ensure_settings(&mut self, cx: &Context<'_, Self>) {
+        if self.settings.is_some() {
+            return;
+        }
+        let socket = self.socket.clone();
+        let task = cx.spawn(async move |this: WeakEntity<Self>, cx| {
+            let fetch_socket = socket.clone();
+            let outcome = cx
+                .background_spawn(async move { settings::fetch_snapshot(&fetch_socket) })
+                .await;
+            let _ = this.update(cx, |state, cx| state.mount_settings(&socket, outcome, cx));
+        });
+        self.keep_task(task);
+    }
+
+    fn mount_settings(
+        &mut self,
+        socket: &Path,
+        outcome: SnapshotOutcome,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self.settings.is_some() {
+            return;
+        }
+        let snapshot = match outcome {
+            SnapshotOutcome::Loaded(snapshot) => snapshot,
+            SnapshotOutcome::Failed(message) => {
+                self.note = Some(format!("could not load settings: {message}"));
+                self.render_page(cx);
+                return;
+            }
+        };
+        let view = match settings::embed(&snapshot, socket, cx) {
+            Ok(view) => view,
+            Err(error) => {
+                self.note = Some(format!("could not build the settings view: {error}"));
+                self.render_page(cx);
+                return;
+            }
+        };
+        let slot_view = view.clone();
+        if let Err(error) = self
+            .page
+            .update(cx, |page, cx| page.mount("settings", slot_view, cx))
+        {
+            self.note = Some(format!("could not mount the settings view: {error}"));
+        }
+        self.settings = Some(view);
+        self.render_page(cx);
     }
 
     fn apply_search(&mut self, text: &str, cx: &mut Context<'_, Self>) {

@@ -29,7 +29,7 @@ pub(super) enum CommandOutcome {
 
 /// What a snapshot fetch found.
 #[derive(Debug)]
-pub(super) enum SnapshotOutcome {
+pub(in crate::adapters::primary::gui) enum SnapshotOutcome {
     /// The agent's current state.
     Loaded(Box<SnapshotDto>),
     /// The agent refused or was unreachable.
@@ -71,7 +71,7 @@ pub(super) fn send_command(socket: &Path, request: &Request) -> CommandOutcome {
 }
 
 /// Read the agent snapshot after a mode or pause command.
-pub(super) fn fetch_snapshot(socket: &Path) -> SnapshotOutcome {
+pub(in crate::adapters::primary::gui) fn fetch_snapshot(socket: &Path) -> SnapshotOutcome {
     let mut client = match AgentClient::connect(socket) {
         Ok(client) => client,
         Err(error) => return SnapshotOutcome::Failed(error.to_string()),
