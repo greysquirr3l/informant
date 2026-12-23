@@ -24,6 +24,50 @@ pub const CATEGORY: &str = "network";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NotificationId(pub u32);
 
+/// Longest activation token accepted from a notification server.
+const MAX_ACTIVATION_TOKEN: usize = 256;
+
+/// An `xdg-activation` token a notification server hands out with a click.
+///
+/// Passing it to the window we open lets the compositor focus that window
+/// even under focus-steal prevention. It is parsed once at the D-Bus boundary
+/// and never logged.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ActivationToken(String);
+
+impl ActivationToken {
+    /// The token text, for the child's `XDG_ACTIVATION_TOKEN` variable.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for ActivationToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ActivationToken(..)")
+    }
+}
+
+/// A token that is empty, too long or holds control characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("not a usable activation token")]
+pub struct InvalidActivationToken;
+
+impl TryFrom<String> for ActivationToken {
+    type Error = InvalidActivationToken;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        if text.is_empty()
+            || text.len() > MAX_ACTIVATION_TOKEN
+            || text.chars().any(char::is_control)
+        {
+            return Err(InvalidActivationToken);
+        }
+        Ok(Self(text))
+    }
+}
+
 /// The action buttons of a prompt notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionKey {
@@ -224,6 +268,18 @@ pub fn decision_for(action: ActionKey, view: &PromptView) -> Option<Decision> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn activation_tokens_are_checked_at_the_boundary() {
+        assert!(ActivationToken::try_from("abc123".to_owned()).is_ok());
+        assert!(ActivationToken::try_from(String::new()).is_err());
+        assert!(ActivationToken::try_from("a\nb".to_owned()).is_err());
+        assert!(ActivationToken::try_from("a\0b".to_owned()).is_err());
+        assert!(ActivationToken::try_from("x".repeat(257)).is_err());
+        assert!(ActivationToken::try_from("x".repeat(256)).is_ok());
+        let shown = format!("{:?}", ActivationToken::try_from("secret".to_owned()).ok());
+        assert!(!shown.contains("secret"), "tokens stay out of logs");
+    }
+
     use super::*;
     use crate::domain::prompt::{PromptId, ScopeOption};
 

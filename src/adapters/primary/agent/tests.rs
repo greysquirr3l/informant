@@ -39,7 +39,7 @@ use crate::application::ipc::{
 };
 use crate::application::prompt_flow::{LaunchError, WindowLauncher};
 use crate::application::prompt_notify::{
-    ActionKey, NotificationId, NotificationSpec, Notifier, NotifyError,
+    ActionKey, ActivationToken, NotificationId, NotificationSpec, Notifier, NotifyError,
 };
 use crate::application::query_events::{EventFilter, EventQuery};
 use crate::domain::prompt::PromptId;
@@ -169,7 +169,11 @@ impl FakeLauncher {
 }
 
 impl WindowLauncher for FakeLauncher {
-    fn open_prompt(&self, id: PromptId) -> Result<(), LaunchError> {
+    fn open_prompt(
+        &self,
+        id: PromptId,
+        _activation: Option<&ActivationToken>,
+    ) -> Result<(), LaunchError> {
         if let Ok(mut prompts) = self.prompts.lock() {
             prompts.push(id);
         }

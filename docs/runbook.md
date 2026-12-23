@@ -48,6 +48,21 @@ systemctl --user stop app-opensnitch_ui@<hash>.service
 Do not touch `opensnitchd.service`; it is the root daemon and Informant talks to
 it over the UI socket.
 
+## Wayland session environment
+
+The agent spawns the monitor and prompt windows, and they inherit the agent's
+environment. `WAYLAND_DISPLAY` must therefore be in the systemd user manager
+before the agent starts. Under Hyprland without a session wrapper, put this
+first in `hyprland.conf`:
+
+```conf
+exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+```
+
+Check it with `systemctl --user show-environment | grep WAYLAND_DISPLAY`. If a
+window never appears, `journalctl --user -u informant` shows the window's
+start-up error (the agent passes the child's stderr through).
+
 ## Enable and start
 
 ```sh

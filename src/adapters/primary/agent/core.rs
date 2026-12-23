@@ -22,7 +22,9 @@ use crate::application::profiles::ProfileService;
 use crate::application::prompt_flow::{
     LaunchError, NanoClock, PromptFlow, PromptTone, WindowLauncher,
 };
-use crate::application::prompt_notify::{NotificationId, NotificationSpec, Notifier, NotifyError};
+use crate::application::prompt_notify::{
+    ActivationToken, NotificationId, NotificationSpec, Notifier, NotifyError,
+};
 use crate::application::record_alert::AlertRecord;
 use crate::application::record_event::NewEvent;
 use crate::application::set_mode::ModeCell;
@@ -107,8 +109,12 @@ impl<N: Notifier + Send + Sync> Notifier for SharedNotifier<N> {
 pub(crate) struct SharedLauncher<W>(pub(crate) Arc<W>);
 
 impl<W: WindowLauncher + Send + Sync> WindowLauncher for SharedLauncher<W> {
-    fn open_prompt(&self, id: PromptId) -> Result<(), LaunchError> {
-        self.0.open_prompt(id)
+    fn open_prompt(
+        &self,
+        id: PromptId,
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), LaunchError> {
+        self.0.open_prompt(id, activation)
     }
 }
 

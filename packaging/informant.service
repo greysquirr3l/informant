@@ -7,13 +7,16 @@
 # binds /tmp/osui.sock itself with mode 0600. Keep the unit names paired so the
 # descriptor contract stays intact.
 #
-# PartOf=graphical-session.target stops the agent when the graphical session
-# ends; Requires=informant.socket keeps the listener alive across Restart=.
+# After=graphical-session.target holds a socket-activated start until the
+# compositor has imported WAYLAND_DISPLAY into the user manager, because the
+# windows the agent spawns inherit its environment. The daemon's connects
+# queue on the socket meanwhile. PartOf=graphical-session.target stops the
+# agent when the graphical session ends; Requires=informant.socket keeps the listener alive across Restart=.
 
 [Unit]
 Description=Informant agent (OpenSnitch UI server)
 Requires=informant.socket
-After=informant.socket
+After=informant.socket graphical-session.target
 PartOf=graphical-session.target
 
 [Service]

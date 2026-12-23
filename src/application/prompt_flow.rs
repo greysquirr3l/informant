@@ -22,7 +22,8 @@ use tokio::sync::oneshot;
 
 use crate::application::ask_rule::PromptGateway;
 use crate::application::prompt_notify::{
-    ActionKey, NotificationId, Notifier, Presentation, decision_for, presentation, spec_for,
+    ActionKey, ActivationToken, NotificationId, Notifier, Presentation, decision_for, presentation,
+    spec_for,
 };
 use crate::domain::connection::Connection;
 use crate::domain::prompt::{
@@ -39,11 +40,17 @@ pub struct LaunchError(pub String);
 
 /// Port: open the detailed prompt window for a prompt id.
 pub trait WindowLauncher: Sync {
-    /// Open (or focus) the window for `id`.
+    /// Open (or focus) the window for `id`. `activation` is the token the
+    /// notification server issued for the click that asked for this window,
+    /// when there was one.
     ///
     /// # Errors
     /// When the window process cannot be started.
-    fn open_prompt(&self, id: PromptId) -> Result<(), LaunchError>;
+    fn open_prompt(
+        &self,
+        id: PromptId,
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), LaunchError>;
 }
 
 /// Port: nanosecond wall clock, injected so tests control time.
@@ -65,6 +72,8 @@ pub trait ActionSink: Send + Sync {
     fn action(&self, id: NotificationId, key: ActionKey) -> impl Future<Output = ()> + Send;
     /// A notification went away (dismissed, expired or closed by us).
     fn closed(&self, id: NotificationId);
+    /// The server issued an activation token for the next click on `id`.
+    fn activation_token(&self, id: NotificationId, token: ActivationToken);
 }
 
 /// Behaviour settings of the flow.
@@ -122,6 +131,9 @@ struct State {
     /// Applied on timeout, on queue overflow and when a waiter's sender is
     /// lost. Updated when `Subscribe` announces the daemon's `DefaultAction`.
     default_decision: Decision,
+    /// The latest activation token and the notification it belongs to. One
+    /// slot: a newer token replaces it and a click consumes it.
+    activation: Option<(NotificationId, ActivationToken)>,
 }
 
 /// What `ask` must do after the lock is released.
@@ -168,6 +180,7 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock, T: PromptTone> PromptFlow<N, 
                 queue: PromptQueue::new(limits),
                 slots: Vec::new(),
                 default_decision: config.default_decision,
+                activation: None,
             }),
         }
     }
@@ -319,7 +332,7 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock, T: PromptTone> PromptFlow<N, 
     ) {
         let mode = presentation(self.notifier.supports_actions().await);
         if mode == Presentation::WindowOnly {
-            if new_prompt && self.launcher.open_prompt(prompt).is_ok() {
+            if new_prompt && self.launcher.open_prompt(prompt, None).is_ok() {
                 self.tone.prompt_presented();
             }
             return;
@@ -352,7 +365,7 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock, T: PromptTone> PromptFlow<N, 
             Err(_) if new_prompt => {
                 // The notification server failed; a window launch is the
                 // fallback presentation and only then does the prompt tone play.
-                if self.launcher.open_prompt(prompt).is_ok() {
+                if self.launcher.open_prompt(prompt, None).is_ok() {
                     self.tone.prompt_presented();
                 }
             }
@@ -381,8 +394,15 @@ impl<N: Notifier, W: WindowLauncher, K: NanoClock, T: PromptTone> PromptFlow<N, 
                 return ActionOutcome::Ignored;
             };
             let Some(decision) = decision_for(key, &view) else {
+                let token = match st.activation.take() {
+                    Some((owner, token)) if owner == id => Some(token),
+                    other => {
+                        st.activation = other;
+                        None
+                    }
+                };
                 drop(st);
-                let _ = self.launcher.open_prompt(prompt);
+                let _ = self.launcher.open_prompt(prompt, token.as_ref());
                 return ActionOutcome::WindowRequested;
             };
             let applied = match st.queue.answer(prompt, decision, AnsweredBy::User, now) {
@@ -475,6 +495,18 @@ impl<N: Notifier + Send, W: WindowLauncher + Send, K: NanoClock + Send, T: Promp
 
     fn closed(&self, id: NotificationId) {
         self.mark_closed(id);
+        let mut st = self.lock();
+        if st
+            .activation
+            .as_ref()
+            .is_some_and(|(owner, _)| *owner == id)
+        {
+            st.activation = None;
+        }
+    }
+
+    fn activation_token(&self, id: NotificationId, token: ActivationToken) {
+        self.lock().activation = Some((id, token));
     }
 }
 

@@ -646,7 +646,7 @@ where
             }
             ActionId::OpenPrompt => {
                 if let Some(open) = self.inner.flow.open_prompts().into_iter().next()
-                    && let Err(error) = self.inner.launcher.open_prompt(open.id)
+                    && let Err(error) = self.inner.launcher.open_prompt(open.id, None)
                 {
                     warn!(%error, "could not open the prompt window");
                 }

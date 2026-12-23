@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::*;
-use crate::application::prompt_notify::{NotificationSpec, NotifyError};
+use crate::application::prompt_notify::{ActivationToken, NotificationSpec, NotifyError};
 use crate::domain::rule::RuleScope;
 use crate::domain::value::{Host, Pid, Port, ProcessPath, Protocol, RuleDuration, Uid, Verdict};
 
@@ -61,20 +61,33 @@ impl Notifier for Arc<FakeNotifier> {
 #[derive(Debug, Default)]
 struct FakeLauncher {
     opened: Mutex<Vec<PromptId>>,
+    tokens: Mutex<Vec<Option<String>>>,
     fail: bool,
 }
 
 impl FakeLauncher {
+    fn tokens(&self) -> Vec<Option<String>> {
+        self.tokens.lock().map_or_default(|v| v.clone())
+    }
+
     fn opened(&self) -> Vec<PromptId> {
         self.opened.lock().map_or_default(|v| v.clone())
     }
 }
 
 impl WindowLauncher for Arc<FakeLauncher> {
-    fn open_prompt(&self, id: PromptId) -> Result<(), LaunchError> {
+    fn open_prompt(
+        &self,
+        id: PromptId,
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), LaunchError> {
         if self.fail {
             return Err(LaunchError("test".into()));
         }
+        self.tokens
+            .lock()
+            .map_err(|e| LaunchError(e.to_string()))?
+            .push(activation.map(|t| t.as_str().to_owned()));
         self.opened
             .lock()
             .map_err(|e| LaunchError(e.to_string()))?
@@ -378,6 +391,69 @@ async fn details_opens_window_and_does_not_answer() -> R {
     assert_eq!(r.flow.pending_count(), 1);
     assert_eq!(r.tone.count(), 1, "reopening the window does not re-tone");
     assert!(!a.is_finished());
+    a.abort();
+    Ok(())
+}
+
+fn token(text: &str) -> Result<ActivationToken, Box<dyn std::error::Error>> {
+    Ok(ActivationToken::try_from(text.to_owned())?)
+}
+
+#[tokio::test(start_paused = true)]
+async fn details_passes_the_activation_token_once() -> R {
+    let r = rig(false, 8);
+    let a = spawn_ask(&r, conn("example.com", 443)?);
+    settle().await;
+    r.flow
+        .activation_token(NotificationId(100), token("tok-1")?);
+    let _ = r
+        .flow
+        .on_action(NotificationId(100), ActionKey::Details)
+        .await;
+    let _ = r
+        .flow
+        .on_action(NotificationId(100), ActionKey::Details)
+        .await;
+    assert_eq!(
+        r.launcher.tokens(),
+        vec![Some("tok-1".to_owned()), None],
+        "a token serves one click"
+    );
+    a.abort();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_token_for_another_notification_is_not_used() -> R {
+    let r = rig(false, 8);
+    let a = spawn_ask(&r, conn("example.com", 443)?);
+    settle().await;
+    r.flow
+        .activation_token(NotificationId(999), token("other")?);
+    let _ = r
+        .flow
+        .on_action(NotificationId(100), ActionKey::Details)
+        .await;
+    assert_eq!(r.launcher.tokens(), vec![None]);
+    a.abort();
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_a_notification_drops_its_token() -> R {
+    let r = rig(false, 8);
+    let a = spawn_ask(&r, conn("example.com", 443)?);
+    settle().await;
+    r.flow
+        .activation_token(NotificationId(100), token("stale")?);
+    assert!(r.flow.lock().activation.is_some());
+    r.flow.closed(NotificationId(7));
+    assert!(
+        r.flow.lock().activation.is_some(),
+        "another notification closing keeps it"
+    );
+    r.flow.closed(NotificationId(100));
+    assert!(r.flow.lock().activation.is_none());
     a.abort();
     Ok(())
 }

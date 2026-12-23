@@ -11,6 +11,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::application::prompt_flow::{LaunchError, WindowLauncher};
+use crate::application::prompt_notify::ActivationToken;
 use crate::domain::prompt::PromptId;
 
 /// Most prompt windows kept alive at once; opening another retires the oldest.
@@ -33,6 +34,25 @@ fn command_args(id: PromptId, socket: Option<&Path>) -> Vec<OsString> {
     args.push(OsString::from("prompt"));
     args.push(OsString::from(id.0.to_string()));
     args
+}
+
+/// The child process command. A token goes in `XDG_ACTIVATION_TOKEN`, which
+/// the window's toolkit consumes at start-up; without one the variable is
+/// removed so a stale value from the agent's own environment never leaks.
+fn window_command(exe: &Path, args: &[OsString], activation: Option<&ActivationToken>) -> Command {
+    let mut command = Command::new(exe);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        // Window start-up failures (no Wayland display, no GPU) go to the
+        // agent's journal instead of vanishing.
+        .stderr(Stdio::inherit());
+    match activation {
+        Some(token) => command.env("XDG_ACTIVATION_TOKEN", token.as_str()),
+        None => command.env_remove("XDG_ACTIVATION_TOKEN"),
+    };
+    command
 }
 
 fn monitor_args(socket: Option<&Path>, tab: Option<&str>) -> Vec<OsString> {
@@ -59,16 +79,6 @@ fn control_center_args(socket: Option<&Path>) -> Vec<OsString> {
         args.push(socket.as_os_str().to_owned());
     }
     args.push(OsString::from("control-center"));
-    args
-}
-
-fn settings_args(socket: Option<&Path>) -> Vec<OsString> {
-    let mut args = Vec::with_capacity(3);
-    if let Some(socket) = socket {
-        args.push(OsString::from("--socket"));
-        args.push(socket.as_os_str().to_owned());
-    }
-    args.push(OsString::from("settings"));
     args
 }
 
@@ -99,11 +109,15 @@ impl ChildWindowLauncher {
     }
 
     fn spawn_with_args(&self, args: &[OsString]) -> Result<(), LaunchError> {
-        let child = Command::new(&self.exe)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+        self.spawn_activated(args, None)
+    }
+
+    fn spawn_activated(
+        &self,
+        args: &[OsString],
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), LaunchError> {
+        let child = window_command(&self.exe, args, activation)
             .spawn()
             .map_err(|error| LaunchError(error.to_string()))?;
         let mut children = self.lock();
@@ -159,12 +173,12 @@ impl ChildWindowLauncher {
         self.spawn_with_args(&args)
     }
 
-    /// Open the settings window as an owned child process.
+    /// Open the monitor on its Settings tab as an owned child process.
     ///
     /// # Errors
     /// Returns `LaunchError` when the process cannot be started.
     pub fn open_settings(&self) -> Result<(), LaunchError> {
-        let args = settings_args(self.socket.as_deref());
+        let args = monitor_args(self.socket.as_deref(), Some("settings"));
         self.spawn_with_args(&args)
     }
 
@@ -192,14 +206,53 @@ impl Drop for ChildWindowLauncher {
 }
 
 impl WindowLauncher for ChildWindowLauncher {
-    fn open_prompt(&self, id: PromptId) -> Result<(), LaunchError> {
+    fn open_prompt(
+        &self,
+        id: PromptId,
+        activation: Option<&ActivationToken>,
+    ) -> Result<(), LaunchError> {
         let args = command_args(id, self.socket.as_deref());
-        self.spawn_with_args(&args)
+        self.spawn_activated(&args, activation)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[derive(Debug, PartialEq, Eq)]
+    enum EnvChange {
+        Untouched,
+        Removed,
+        Set(String),
+    }
+
+    fn env_change(command: &Command, key: &str) -> EnvChange {
+        command.get_envs().find(|(name, _)| *name == key).map_or(
+            EnvChange::Untouched,
+            |(_, value)| {
+                value.map_or(EnvChange::Removed, |v| {
+                    EnvChange::Set(v.to_string_lossy().into_owned())
+                })
+            },
+        )
+    }
+
+    #[test]
+    fn a_token_reaches_the_child_and_its_absence_clears_a_stale_one() -> R {
+        let token = ActivationToken::try_from("tok-9".to_owned())?;
+        let with = window_command(Path::new("informant"), &[], Some(&token));
+        assert_eq!(
+            env_change(&with, "XDG_ACTIVATION_TOKEN"),
+            EnvChange::Set("tok-9".to_owned())
+        );
+        let without = window_command(Path::new("informant"), &[], None);
+        assert_eq!(
+            env_change(&without, "XDG_ACTIVATION_TOKEN"),
+            EnvChange::Removed,
+            "an inherited token is removed"
+        );
+        Ok(())
+    }
+
     use super::*;
 
     type R = Result<(), Box<dyn std::error::Error>>;
@@ -250,15 +303,6 @@ mod tests {
             monitor_args(None, None),
             vec![OsString::from("monitor"), OsString::from("--no-splash")]
         );
-        assert_eq!(
-            settings_args(Some(Path::new("/run/a.sock"))),
-            vec![
-                OsString::from("--socket"),
-                OsString::from("/run/a.sock"),
-                OsString::from("settings"),
-            ]
-        );
-        assert_eq!(settings_args(None), vec![OsString::from("settings")]);
     }
 
     #[test]
