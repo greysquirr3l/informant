@@ -51,6 +51,9 @@ pub enum CliError {
     /// The agent answered with something this command cannot use.
     #[error("unexpected reply from the agent")]
     UnexpectedReply,
+    /// `doctor` found a problem that stops Informant from working.
+    #[error("one or more doctor checks failed")]
+    ChecksFailed,
     /// `rules list` asked the agent, which could not serve the rule list.
     #[error(
         "cannot list rules from the agent ({reason}); pass --dir <DIR> to read OpenSnitch rule files directly"
@@ -299,6 +302,7 @@ pub fn run(cli: Cli, out: &mut impl Write) -> Result<(), CliError> {
         #[cfg(not(feature = "gui"))]
         Command::Prompt(args) => run_prompt(&args, Path::new("")),
         Command::Settings => monitor_window(socket, Some(MonitorTab::Settings), true),
+        Command::Doctor => super::doctor::run_doctor(socket, out),
         Command::Status(args) => status(&socket_or_default(socket)?, &args, out),
         Command::Rules(RulesCommand::List(args)) => rules_list(socket, &args, out),
         Command::Rules(RulesCommand::Export(args)) => rules_export(&args, out),
@@ -314,7 +318,7 @@ fn socket_or_default(socket: Option<PathBuf>) -> Result<PathBuf, CliError> {
     socket.map_or_else(default_socket, Ok)
 }
 
-fn default_socket() -> Result<PathBuf, CliError> {
+pub(super) fn default_socket() -> Result<PathBuf, CliError> {
     let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
         .ok_or(CliError::NoRuntimeDir)?;

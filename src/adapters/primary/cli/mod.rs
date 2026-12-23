@@ -6,6 +6,7 @@ pub mod args;
 pub mod commands;
 #[cfg(feature = "gui")]
 pub mod display;
+pub mod doctor;
 pub mod logging;
 pub mod rule_time;
 pub mod rules_io;

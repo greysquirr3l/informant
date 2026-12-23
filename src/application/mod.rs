@@ -15,6 +15,7 @@ pub mod connections_vm;
 pub mod control_center;
 pub mod country_lookup;
 pub mod daemon_link;
+pub mod doctor;
 pub mod ingest_stats;
 pub mod ipc;
 pub mod ipc_blocklist;

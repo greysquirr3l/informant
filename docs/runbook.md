@@ -59,7 +59,10 @@ first in `hyprland.conf`:
 exec-once = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
 ```
 
-Check it with `systemctl --user show-environment | grep WAYLAND_DISPLAY`. If a
+Run `informant doctor` to check this and the rest of the session in one go: the
+Wayland socket, the notification server's buttons and activation-token support,
+the tray host and the agent. It exits 1 when something stops Informant working.
+Or check by hand with `systemctl --user show-environment | grep WAYLAND_DISPLAY`. If a
 window never appears, `journalctl --user -u informant` shows the window's
 start-up error (the agent passes the child's stderr through).
 

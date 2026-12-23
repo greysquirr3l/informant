@@ -53,6 +53,8 @@ pub enum Command {
     Pause(PauseArgs),
     /// Open the monitor on its Settings tab.
     Settings,
+    /// Check that this session can run Informant and say what to fix.
+    Doctor,
 }
 
 /// A monitor tab `--tab` can deep-link to.
@@ -221,6 +223,7 @@ mod tests {
     #[test]
     fn every_subcommand_parses() -> R {
         assert!(matches!(parse(&["agent"])?.command, Command::Agent));
+        assert!(matches!(parse(&["doctor"])?.command, Command::Doctor));
         assert!(matches!(
             parse(&["monitor"])?.command,
             Command::Monitor(MonitorArgs {
