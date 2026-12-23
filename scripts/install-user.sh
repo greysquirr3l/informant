@@ -16,6 +16,7 @@ Install informant for the current user:
   - copy packaging/informant.{service,socket} to $XDG_CONFIG_HOME/systemd/user
   - copy packaging/io.github.greysquirr3l.informant*.desktop to $XDG_DATA_HOME/applications
   - copy the icon to $XDG_DATA_HOME/icons/hicolor/scalable/apps
+  - copy the tray status icons to $XDG_DATA_HOME/icons/hicolor/symbolic/status
   - run: systemctl --user daemon-reload
 
 --dry-run prints every action without writing or calling cargo/systemctl.
@@ -46,6 +47,7 @@ unit_dir=$config_home/systemd/user
 app_dir=$data_home/applications
 icon_dir=$data_home/icons/hicolor/scalable/apps
 icon_dst=$icon_dir/io.github.greysquirr3l.informant.svg
+status_icon_dir=$data_home/icons/hicolor/symbolic/status
 
 say() {
     printf '%s\n' "$*"
@@ -93,6 +95,9 @@ install_file "$repo_root/packaging/io.github.greysquirr3l.informant.desktop" "$a
 install_file "$repo_root/packaging/io.github.greysquirr3l.informant.monitor.desktop" "$app_dir/io.github.greysquirr3l.informant.monitor.desktop"
 install_file "$repo_root/packaging/io.github.greysquirr3l.informant.prompt.desktop" "$app_dir/io.github.greysquirr3l.informant.prompt.desktop"
 install_file "$repo_root/assets/informant_logo.svg" "$icon_dst"
+for svg in "$repo_root"/packaging/icons/*.svg; do
+    install_file "$svg" "$status_icon_dir/$(basename "$svg")"
+done
 
 if [ "$dry_run" -eq 1 ]; then
     say '[dry-run] would run: systemctl --user daemon-reload'

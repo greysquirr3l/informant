@@ -20,7 +20,8 @@ The script:
   `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/`;
 - copies the three `packaging/io.github.greysquirr3l.informant*.desktop` entries to
   `${XDG_DATA_HOME:-$HOME/.local/share}/applications/` and the icon to
-  `${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/`;
+  `${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/`, plus the five
+  tray status icons to `.../icons/hicolor/symbolic/status/`;
 - runs `systemctl --user daemon-reload`.
 
 Re-running is safe: files whose contents already match are left untouched. The
@@ -102,7 +103,8 @@ rm -f "$HOME/.config/systemd/user/informant.service" \
 rm -f "$HOME/.local/share/applications/io.github.greysquirr3l.informant.desktop" \
       "$HOME/.local/share/applications/io.github.greysquirr3l.informant.monitor.desktop" \
       "$HOME/.local/share/applications/io.github.greysquirr3l.informant.prompt.desktop"
-rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.greysquirr3l.informant.svg"
+rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.greysquirr3l.informant.svg" \
+      "$HOME"/.local/share/icons/hicolor/symbolic/status/informant-*-symbolic.svg
 systemctl --user daemon-reload
 cargo uninstall --root "$HOME/.cargo" informant
 ```
