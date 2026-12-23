@@ -505,7 +505,8 @@ fn inspector_summary(out: &mut String, view: &ShellRender<'_>) {
 fn inspector_selected(out: &mut String, view: &ShellRender<'_>, insp: &InspectorVm) {
     let _ = write!(
         out,
-        "<div class=\"insp-head\"><h2>{}</h2><p class=\"insp-sub\">{}</p></div>",
+        "<div class=\"insp-head\"><div class=\"insp-titles\"><h2>{}</h2><p class=\"insp-sub\">{}</p></div>\
+         <button type=\"button\" id=\"insp-close\" class=\"insp-close\" aria-label=\"Close details\">\u{00d7}</button></div>",
         escape(&insp.title),
         escape(&insp.subtitle)
     );

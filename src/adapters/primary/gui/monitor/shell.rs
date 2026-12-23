@@ -1170,6 +1170,12 @@ impl ShellState {
         self.sync_model(cx);
     }
 
+    /// Close button on the details pane: drop the selection.
+    fn close_inspector(&mut self, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.select(None));
+        self.sync_model(cx);
+    }
+
     /// Connection row clicked: select it for the inspector.
     pub(super) fn select_event(&self, seq: u64, cx: &mut Context<'_, Self>) {
         self.model.update(cx, |model, _| model.select(Some(seq)));
@@ -1504,6 +1510,17 @@ fn bind_list_control_handlers(
             "#crumb-clear",
             move |_event, _window, cx| {
                 let _ = weak.update(cx, ShellState::clear_focus);
+            },
+            cx,
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    {
+        let weak = weak.clone();
+        page.on_click(
+            "#insp-close",
+            move |_event, _window, cx| {
+                let _ = weak.update(cx, ShellState::close_inspector);
             },
             cx,
         )
