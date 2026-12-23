@@ -37,6 +37,7 @@ use crate::application::activity_chart::{
 };
 use crate::application::connection_map::{GeoPoint, build_map, bundled_basemap};
 use crate::application::connections_model::ConnectionsModel;
+use crate::application::connections_sort::SortColumn;
 use crate::application::connections_vm::FilterKey;
 use crate::application::connections_vm::{rule_for_event, rule_to_dto};
 use crate::application::country_lookup::{
@@ -1008,6 +1009,12 @@ impl ShellState {
 
     fn toggle_filter(&self, key: FilterKey, cx: &mut Context<'_, Self>) {
         self.model.update(cx, |model, _| model.toggle_filter(key));
+        self.sync_model(cx);
+    }
+
+    /// A click on a list column header: sort by it or flip its direction.
+    pub(super) fn click_sort(&self, column: SortColumn, cx: &mut Context<'_, Self>) {
+        self.model.update(cx, |model, _| model.click_sort(column));
         self.sync_model(cx);
     }
 

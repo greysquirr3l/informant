@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use crate::application::connections_sort::{SortColumn, SortSpec};
 use crate::application::connections_vm::{
     BadgeTone, ChipVm, ConnectionEvent, ConnectionsVm, FilterChipVm, FilterCounts, FilterKey,
     FocusActionVm, FocusTarget, GroupVm, InspectorVm, ListRowVm, MAX_CHILD_GROUPS,
@@ -46,6 +47,7 @@ pub struct ConnectionsModel {
     query: Query,
     focus: Option<FocusTarget>,
     group_by: GroupBy,
+    sort: SortSpec,
     selected: Option<u64>,
     rules: RulesState,
     country: Option<DynCountryLookup>,
@@ -71,6 +73,7 @@ impl ConnectionsModel {
             query: Query::default(),
             focus: None,
             group_by: GroupBy::App,
+            sort: SortSpec::default(),
             selected: None,
             rules: RulesState::Loading,
             country: None,
@@ -104,6 +107,18 @@ impl ConnectionsModel {
     #[must_use]
     pub const fn group_by(&self) -> GroupBy {
         self.group_by
+    }
+
+    /// The active column sort.
+    #[must_use]
+    pub const fn sort(&self) -> SortSpec {
+        self.sort
+    }
+
+    /// Click on a column header: sort by it, or flip its direction.
+    pub const fn click_sort(&mut self, column: SortColumn) {
+        self.sort = self.sort.clicked(column);
+        self.dirty = true;
     }
 
     /// The selected event id, if any.
@@ -401,6 +416,14 @@ impl ConnectionsModel {
             if let Some(event) = self.events.get(index) {
                 let (key, _) = search::top_group_key(&event.row, event.facts, self.group_by);
                 buckets.entry(key).or_default().push(index);
+            }
+        }
+        if !self.sort.is_default() {
+            for indices in buckets.values_mut() {
+                indices.sort_by(|&a, &b| match (self.events.get(a), self.events.get(b)) {
+                    (Some(a), Some(b)) => self.sort.compare(a, b),
+                    _ => std::cmp::Ordering::Equal,
+                });
             }
         }
         let mut rows = Vec::with_capacity(kept.len().saturating_add(groups.len()));
@@ -1096,6 +1119,44 @@ mod tests {
         let last = model.events.last().map(|e| e.row.timestamp_nanos);
         let kept = i64::try_from(MAX_WINDOW_EVENTS).unwrap_or(i64::MAX);
         assert_eq!(last, Some(base - (kept - 1) * NANOS));
+        Ok(())
+    }
+
+    #[test]
+    fn clicking_a_header_reorders_events_inside_their_group() -> R {
+        let mut model = ConnectionsModel::new();
+        let base = 1_000 * NANOS;
+        let mut parts = Vec::new();
+        for (i, port) in [443_u16, 53, 80].into_iter().enumerate() {
+            let offset = i64::try_from(i).unwrap_or(0);
+            parts.push(row(
+                "/usr/bin/a",
+                Some("h.example"),
+                "1.1.1.1",
+                port,
+                Verdict::Allow,
+                base - offset * NANOS,
+            )?);
+        }
+        model.ingest_parts(parts);
+        model.refresh(base, 0);
+        let order = |m: &ConnectionsModel| -> Vec<u16> {
+            m.vm()
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    RowRef::Event { index } => m.events().get(*index).map(|e| e.row.port.0),
+                    RowRef::Group { .. } => None,
+                })
+                .collect()
+        };
+        assert_eq!(order(&model), vec![443, 53, 80], "newest first by default");
+        model.click_sort(SortColumn::Port);
+        model.refresh(base, 0);
+        assert_eq!(order(&model), vec![53, 80, 443]);
+        model.click_sort(SortColumn::Port);
+        model.refresh(base, 0);
+        assert_eq!(order(&model), vec![443, 80, 53]);
         Ok(())
     }
 

@@ -19,11 +19,15 @@ pub(super) const CSS: &str = include_str!("../../../../../assets/css/activity.cs
 /// Width of the SVG view box; heights share the same logical units.
 const VIEW_W: u64 = 1000;
 /// Height of the SVG view box.
-const VIEW_H: u64 = 140;
-/// Y of the centre axis: allowed and silent stack above, denied below.
-const AXIS_Y: u64 = 70;
-/// Tallest a bar stack may grow from the axis.
-const HALF_H: u64 = 62;
+const VIEW_H: u64 = 112;
+/// Y of the baseline: allowed and silent stack above, denied below. The
+/// baseline sits low because denials are rare, and the time labels hang
+/// right under the plot.
+const AXIS_Y: u64 = 84;
+/// Tallest the allowed and silent stack may grow above the baseline.
+const UP_H: u64 = 80;
+/// Tallest the denied bar may grow below the baseline.
+const DOWN_H: u64 = 26;
 /// Widest a single bar may be drawn, so a week does not become slabs.
 const MAX_BAR_W: u64 = 64;
 
@@ -150,11 +154,11 @@ fn slot_x(index: usize, slots: u64) -> u64 {
     u64::try_from(index).unwrap_or(0).saturating_mul(VIEW_W) / slots.max(1)
 }
 
-fn scale_h(count: u64, max: u64) -> u64 {
+fn scale_h(count: u64, max: u64, cap: u64) -> u64 {
     if count == 0 {
         return 0;
     }
-    (count.saturating_mul(HALF_H) / max.max(1)).clamp(1, HALF_H)
+    (count.saturating_mul(cap) / max.max(1)).clamp(1, cap)
 }
 
 fn plot(out: &mut String, data: &ActivityData, selection: Option<&SelectionVm>) {
@@ -195,7 +199,7 @@ fn bars(out: &mut String, index: usize, slots: u64, bucket: &Bucket, max_total: 
     let width = raw_w.min(MAX_BAR_W);
     let x = x0.saturating_add(slot_w.saturating_sub(width) / 2);
     if bucket.allowed > 0 {
-        let height = scale_h(bucket.allowed, max);
+        let height = scale_h(bucket.allowed, max, UP_H);
         let y = AXIS_Y.saturating_sub(height);
         let _ = write!(
             out,
@@ -203,8 +207,8 @@ fn bars(out: &mut String, index: usize, slots: u64, bucket: &Bucket, max_total: 
         );
     }
     if bucket.silent > 0 {
-        let height = scale_h(bucket.silent, max);
-        let allow_h = scale_h(bucket.allowed, max);
+        let height = scale_h(bucket.silent, max, UP_H);
+        let allow_h = scale_h(bucket.allowed, max, UP_H);
         let y = AXIS_Y.saturating_sub(allow_h).saturating_sub(height);
         let _ = write!(
             out,
@@ -212,7 +216,7 @@ fn bars(out: &mut String, index: usize, slots: u64, bucket: &Bucket, max_total: 
         );
     }
     if bucket.denied > 0 {
-        let height = scale_h(bucket.denied, max);
+        let height = scale_h(bucket.denied, max, DOWN_H);
         let _ = write!(
             out,
             r#"<rect class="bar deny" x="{x}" y="{AXIS_Y}" width="{width}" height="{height}"/>"#
@@ -365,7 +369,7 @@ mod tests {
         let data = ready_data(Range::Hour)?;
         let vm = ActivityVm::Ready(Box::new(data));
         let html = render(&vm, Range::Hour, [false; 4], None);
-        assert!(html.contains(r#"viewBox="0 0 1000 140""#), "{html}");
+        assert!(html.contains(r#"viewBox="0 0 1000 112""#), "{html}");
         assert!(html.contains(r#"class="axis""#));
         assert!(html.contains(r#"class="bar allow""#), "{html}");
         assert!(html.contains(r#"class="bar deny""#), "{html}");
@@ -418,7 +422,7 @@ mod tests {
         let vm = ActivityVm::Ready(Box::new(data));
         let html = render(&vm, Range::Hour, [false; 4], Some((10, 20)));
         assert!(
-            html.contains(r#"class="sel-span" x="166" y="0" width="184" height="140""#),
+            html.contains(r#"class="sel-span" x="166" y="0" width="184" height="112""#),
             "{html}"
         );
         assert!(html.contains("11:11 – 11:21"), "{html}");

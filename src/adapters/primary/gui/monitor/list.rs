@@ -20,6 +20,7 @@ use gpui::{
 use super::probe;
 use super::shell::ShellState;
 use crate::application::connections_model::ConnectionsModel;
+use crate::application::connections_sort::{SortColumn, SortDirection, SortSpec};
 use crate::application::connections_vm::{
     BadgeTone, FocusActionVm, ListRowVm, RowColumns, RowKind, row_columns,
 };
@@ -27,6 +28,19 @@ use crate::domain::value::{RuleDuration, Verdict};
 
 /// Fixed height of every row (group headings and events alike).
 pub(super) const ROW_HEIGHT: f32 = 36.0;
+
+/// Width of the app column on event rows and in the header.
+const COL_APP: f32 = 190.0;
+/// Width of the port column.
+const COL_PORT: f32 = 88.0;
+/// Width of the time column.
+const COL_TIME: f32 = 104.0;
+/// Width of the verdict column.
+const COL_VERDICT: f32 = 124.0;
+/// Width reserved at the row end for the hover Focus button.
+const COL_FOCUS: f32 = 52.0;
+/// Height of the column header strip.
+const HEADER_HEIGHT: f32 = 28.0;
 
 /// Context menu width in logical pixels.
 const MENU_WIDTH: f32 = 224.0;
@@ -309,6 +323,23 @@ impl ConnectionRow {
             .into_any_element()
     }
 
+    /// One muted cell of a fixed width, so event columns line up with the header.
+    fn fixed_cell(
+        theme: &super::super::theme::Theme,
+        text: SharedString,
+        width: f32,
+    ) -> gpui::AnyElement {
+        div()
+            .flex_none()
+            .w(px(width))
+            .min_w_0()
+            .truncate()
+            .text_xs()
+            .text_color(Hsla::from(theme.muted))
+            .child(text)
+            .into_any_element()
+    }
+
     fn focus_button(
         index: usize,
         focus: FocusActionVm,
@@ -322,10 +353,11 @@ impl ConnectionRow {
             .invisible()
             .group_hover("conn-row", Styled::visible)
             .flex_none()
-            .px_2()
+            .w(px(COL_FOCUS))
             .h(px(24.0))
             .flex()
             .items_center()
+            .justify_center()
             .rounded_md()
             .bg(Hsla::from(theme.hover))
             .text_xs()
@@ -450,8 +482,8 @@ impl ConnectionRow {
             )
             .child(
                 div()
-                    .flex_initial()
-                    .max_w(px(190.0))
+                    .flex_none()
+                    .w(px(COL_APP))
                     .min_w_0()
                     .truncate()
                     .text_sm()
@@ -468,26 +500,34 @@ impl ConnectionRow {
                     .child(secondary),
             );
         if columns.detail {
-            el = el.child(Self::muted_cell(&theme, detail, 88.0));
+            el = el.child(Self::fixed_cell(&theme, detail, COL_PORT));
         }
         if columns.meta {
-            el = el.child(Self::muted_cell(&theme, meta, 104.0));
+            el = el.child(Self::fixed_cell(&theme, meta, COL_TIME));
         }
-        if columns.badge && !badge.is_empty() {
-            el = el.child(Self::badge_chip(
-                badge,
-                Hsla::from(badge_plate),
-                Hsla::from(badge_ink),
-            ));
+        if columns.badge {
+            el = el.child(
+                div()
+                    .flex_none()
+                    .w(px(COL_VERDICT))
+                    .overflow_hidden()
+                    .child(Self::badge_chip(
+                        badge,
+                        Hsla::from(badge_plate),
+                        Hsla::from(badge_ink),
+                    )),
+            );
         }
-        if let Some(focus_action) = self.row.focus {
-            el = el.child(Self::focus_button(
+        el = if let Some(focus_action) = self.row.focus {
+            el.child(Self::focus_button(
                 self.index,
                 focus_action,
                 &theme,
                 self.shell,
-            ));
-        }
+            ))
+        } else {
+            el.child(div().flex_none().w(px(COL_FOCUS)))
+        };
         el.into_any_element()
     }
 
@@ -581,7 +621,10 @@ impl Render for ConnectionsList {
                     this.close_menu(cx);
                 }),
             )
-            .child(rows);
+            .flex()
+            .flex_col()
+            .child(self.header(columns, cx))
+            .child(div().flex_1().min_h_0().child(rows));
 
         if let Some(menu) = &self.menu {
             let menu_children = self.menu_children(menu, cx);
@@ -621,6 +664,81 @@ impl Render for ConnectionsList {
 }
 
 impl ConnectionsList {
+    /// The column header strip; each label sorts the list when clicked.
+    fn header(&self, columns: RowColumns, cx: &Context<'_, Self>) -> gpui::AnyElement {
+        let theme = self.theme;
+        let sort = self.model.read(cx).sort();
+        let mut strip = div()
+            .id("conn-header")
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(HEADER_HEIGHT))
+            .w_full()
+            .min_w_0()
+            .px_3()
+            .border_b_1()
+            .border_color(Hsla::from(theme.border))
+            .bg(Hsla::from(theme.panel))
+            .child(self.header_cell(0, "App", SortColumn::App, Some(COL_APP), sort))
+            .child(self.header_cell(1, "Destination", SortColumn::Destination, None, sort));
+        if columns.detail {
+            strip =
+                strip.child(self.header_cell(2, "Port", SortColumn::Port, Some(COL_PORT), sort));
+        }
+        if columns.meta {
+            strip =
+                strip.child(self.header_cell(3, "Time", SortColumn::Time, Some(COL_TIME), sort));
+        }
+        if columns.badge {
+            strip = strip.child(self.header_cell(
+                4,
+                "Verdict",
+                SortColumn::Verdict,
+                Some(COL_VERDICT),
+                sort,
+            ));
+        }
+        strip
+            .child(div().flex_none().w(px(COL_FOCUS)))
+            .into_any_element()
+    }
+
+    fn header_cell(
+        &self,
+        index: usize,
+        label: &str,
+        column: SortColumn,
+        width: Option<f32>,
+        sort: SortSpec,
+    ) -> gpui::AnyElement {
+        let theme = self.theme;
+        let active = sort.column == column;
+        let arrow = match (active, sort.direction) {
+            (false, _) => "",
+            (true, SortDirection::Ascending) => " ↑",
+            (true, SortDirection::Descending) => " ↓",
+        };
+        let text = SharedString::from(format!("{label}{arrow}"));
+        let shell = self.shell.clone();
+        let cell = div()
+            .id(("conn-sort", index))
+            .cursor_pointer()
+            .truncate()
+            .text_xs()
+            .text_color(Hsla::from(if active { theme.text } else { theme.muted }))
+            .hover(|style| style.text_color(Hsla::from(theme.text)))
+            .aria_label(SharedString::from(format!("Sort by {label}")))
+            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                let _ = shell.update(cx, |state, cx| state.click_sort(column, cx));
+            })
+            .child(text);
+        match width {
+            Some(width) => cell.flex_none().w(px(width)).into_any_element(),
+            None => cell.flex_1().min_w_0().into_any_element(),
+        }
+    }
+
     fn menu_children(&self, menu: &ContextMenu, cx: &Context<'_, Self>) -> Vec<gpui::AnyElement> {
         let theme = self.theme;
         let list = cx.weak_entity();

@@ -10,6 +10,7 @@ pub mod blocklist_refresh;
 pub mod blocklist_view;
 pub mod connection_map;
 pub mod connections_model;
+pub mod connections_sort;
 pub mod connections_vm;
 #[cfg(feature = "gui")]
 pub mod control_center;
