@@ -106,12 +106,14 @@ impl ActionKey {
         }
     }
 
-    /// The button label.
+    /// The button label. Notification cards are narrow and clip labels past
+    /// about eight characters (Noctalia showed "Allow o..."), so these stay
+    /// short; the headline above the buttons names the connection.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::AllowOnce => "Allow once",
-            Self::AllowAlways => "Allow always",
+            Self::AllowOnce => "Allow",
+            Self::AllowAlways => "Always",
             Self::Deny => "Deny",
             Self::Details => "Details\u{2026}",
         }
@@ -268,6 +270,17 @@ pub fn decision_for(action: ActionKey, view: &PromptView) -> Option<Decision> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn button_labels_fit_a_narrow_notification_card() {
+        for key in ActionKey::ALL {
+            assert!(
+                key.label().chars().count() <= 8,
+                "{} would be clipped",
+                key.label()
+            );
+        }
+    }
+
     #[test]
     fn activation_tokens_are_checked_at_the_boundary() {
         assert!(ActivationToken::try_from("abc123".to_owned()).is_ok());
