@@ -1171,7 +1171,7 @@ impl ShellState {
     }
 
     /// Close button on the details pane: drop the selection.
-    fn close_inspector(&mut self, cx: &mut Context<'_, Self>) {
+    pub(super) fn close_inspector(&mut self, cx: &mut Context<'_, Self>) {
         self.model.update(cx, |model, _| model.select(None));
         self.sync_model(cx);
     }

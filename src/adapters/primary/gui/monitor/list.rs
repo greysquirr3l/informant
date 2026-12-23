@@ -231,12 +231,17 @@ impl ConnectionsList {
     }
 
     /// Arrow keys move the highlight, Enter/Space activates it and Escape
-    /// dismisses the context menu while it is open.
+    /// dismisses the context menu while it is open; with no menu open Escape
+    /// closes the details pane.
     fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<'_, Self>) {
+        let key = event.keystroke.key.as_str();
         if self.menu.is_none() {
+            if key == "escape" {
+                let shell = self.shell.clone();
+                let _ = shell.update(cx, ShellState::close_inspector);
+            }
             return;
         }
-        let key = event.keystroke.key.as_str();
         match key {
             "escape" => self.close_menu(cx),
             "down" | "arrowdown" | "up" | "arrowup" => {
