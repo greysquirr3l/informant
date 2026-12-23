@@ -166,6 +166,10 @@ pub struct NotificationSpec {
     /// Keep the notification after an action click so `Details` does not
     /// dismiss the prompt.
     pub resident: bool,
+    /// Keep the notification out of the server's history. Every prompt ends
+    /// by an answer or the timeout default, and Informant records that
+    /// itself, so a closed prompt has no business piling up in the shell.
+    pub transient: bool,
     /// Server-side expiry in milliseconds; `0` means never.
     pub expire_ms: i32,
 }
@@ -239,6 +243,7 @@ pub fn spec_for(view: &PromptView, timeout_ms: i32) -> NotificationSpec {
         category: CATEGORY,
         desktop_entry: DESKTOP_ENTRY,
         resident: true,
+        transient: true,
         expire_ms: timeout_ms,
     }
 }
@@ -332,6 +337,7 @@ mod tests {
         assert_eq!(spec.actions.len(), 4);
         assert_eq!(spec.expire_ms, 30_000);
         assert!(spec.resident);
+        assert!(spec.transient, "closed prompts stay out of server history");
         assert_eq!(spec.urgency.as_byte(), 2);
     }
 

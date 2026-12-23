@@ -2,7 +2,7 @@
 //!
 //! A server rejects a hint of the wrong type, so the types are fixed here and
 //! tested: `urgency` is a byte, `category` and `desktop-entry` are strings,
-//! `resident` is a boolean.
+//! `resident` and `transient` are booleans.
 
 use std::collections::HashMap;
 
@@ -17,6 +17,7 @@ pub(super) fn build(spec: &NotificationSpec) -> HashMap<&'static str, Value<'sta
         ("category", Value::from(spec.category)),
         ("desktop-entry", Value::from(spec.desktop_entry)),
         ("resident", Value::Bool(spec.resident)),
+        ("transient", Value::Bool(spec.transient)),
     ])
 }
 
@@ -34,6 +35,7 @@ mod tests {
             category: CATEGORY,
             desktop_entry: DESKTOP_ENTRY,
             resident: true,
+            transient: true,
             expire_ms: 0,
         }
     }
@@ -41,12 +43,14 @@ mod tests {
     #[test]
     fn hints_have_the_types_servers_expect() {
         let h = build(&spec());
-        assert_eq!(h.len(), 4);
+        assert_eq!(h.len(), 5);
         let sig = |k: &str| h.get(k).map(|v| v.value_signature().to_string());
         assert_eq!(sig("urgency").as_deref(), Some("y"));
         assert_eq!(sig("category").as_deref(), Some("s"));
         assert_eq!(sig("desktop-entry").as_deref(), Some("s"));
         assert_eq!(sig("resident").as_deref(), Some("b"));
+        assert_eq!(sig("transient").as_deref(), Some("b"));
+        assert_eq!(h.get("transient"), Some(&Value::Bool(true)));
         assert_eq!(h.get("urgency"), Some(&Value::U8(2)));
         assert_eq!(h.get("category"), Some(&Value::from("network")));
         assert_eq!(h.get("resident"), Some(&Value::Bool(true)));
